@@ -557,13 +557,14 @@ $<span class="w"> </span>python3<span class="w"> </span>user_script.py
 <span class="w">    </span><span class="k">call </span><span class="n">PyObj</span><span class="p">%</span><span class="n">finalise</span><span class="p">()</span>
 <span class="w">    </span><span class="k">deallocate</span><span class="p">(</span><span class="n">PyObj</span><span class="p">)</span>
 <span class="w">    </span><span class="k">nullify</span><span class="p">(</span><span class="n">energy</span><span class="p">,</span><span class="w"> </span><span class="n">forces</span><span class="p">)</span>
+<span class="w">    </span><span class="n">interface_app</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">0</span>
 
 <span class="k">endfunction </span><span class="n">interface_app</span>
 </code></pre></div>
 
 <p><code>energy</code> and <code>forces</code> point directly into the NumPy buffers. No copies are made, and modifications are reflected on the Python side immediately. If Fortran <code>deallocate</code>s an aliased pointer, it corrupts Python memory; always use <code>nullify</code> instead.</p>
 <h4 id="mode-b-safe-mode-explicit-copy-and-set">Mode B: safe mode (explicit copy and set)</h4>
-<p>In this mode the developer allocates separate Fortran buffers and explicitly controls when data is read from and written back to Python.</p>
+<p>In this mode <code>%get</code> returns separate Fortran buffers owned by the developer, who explicitly controls when data is written back to Python.</p>
 <div class="highlight"><pre><span></span><code><span class="kt">integer</span><span class="p">(</span><span class="kt">c_int</span><span class="p">)</span><span class="w"> </span><span class="k">function </span><span class="n">interface_app</span><span class="p">(</span><span class="n">objPtr</span><span class="p">)</span><span class="w"> </span><span class="k">bind</span><span class="p">(</span><span class="n">c</span><span class="p">)</span>
 
 <span class="w">    </span><span class="k">use </span><span class="nb">iso_c_binding</span>
@@ -571,16 +572,11 @@ $<span class="w"> </span>python3<span class="w"> </span>user_script.py
 
 <span class="w">    </span><span class="k">type</span><span class="p">(</span><span class="n">PyType</span><span class="p">),</span><span class="w"> </span><span class="k">intent</span><span class="p">(</span><span class="n">in</span><span class="p">)</span><span class="w">  </span><span class="kd">::</span><span class="w"> </span><span class="n">objPtr</span>
 <span class="w">    </span><span class="k">type</span><span class="p">(</span><span class="n">dictType</span><span class="p">),</span><span class="w"> </span><span class="k">pointer</span><span class="w">   </span><span class="kd">::</span><span class="w"> </span><span class="n">PyObj</span>
-<span class="w">    </span><span class="kt">real</span><span class="p">(</span><span class="nb">kind</span><span class="o">=</span><span class="mi">8</span><span class="p">),</span><span class="w"> </span><span class="k">allocatable</span><span class="w"> </span><span class="kd">::</span><span class="w"> </span><span class="n">energy</span><span class="p">(:),</span><span class="w"> </span><span class="n">forces</span><span class="p">(:,:)</span>
-<span class="w">    </span><span class="kt">integer</span><span class="w">                   </span><span class="kd">::</span><span class="w"> </span><span class="n">shp</span><span class="p">(</span><span class="mi">2</span><span class="p">)</span>
+<span class="w">    </span><span class="kt">real</span><span class="p">(</span><span class="nb">kind</span><span class="o">=</span><span class="mi">8</span><span class="p">),</span><span class="w"> </span><span class="k">pointer</span><span class="w">     </span><span class="kd">::</span><span class="w"> </span><span class="n">energy</span><span class="p">(:),</span><span class="w"> </span><span class="n">forces</span><span class="p">(:,:)</span>
 
 <span class="w">    </span><span class="k">allocate</span><span class="p">(</span><span class="n">PyObj</span><span class="p">,</span><span class="w"> </span><span class="n">source</span><span class="o">=</span><span class="n">ptr2dict</span><span class="p">(</span><span class="n">objPtr</span><span class="p">))</span>
 
-<span class="w">    </span><span class="c">! query shape and allocate Fortran-owned buffers</span>
-<span class="w">    </span><span class="n">shp</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">PyObj</span><span class="p">%</span><span class="n">enquireShape</span><span class="p">(</span><span class="s1">&#39;forces&#39;</span><span class="p">)</span>
-<span class="w">    </span><span class="k">allocate</span><span class="p">(</span><span class="n">forces</span><span class="p">(</span><span class="n">shp</span><span class="p">(</span><span class="mi">1</span><span class="p">),</span><span class="n">shp</span><span class="p">(</span><span class="mi">2</span><span class="p">)),</span><span class="w"> </span><span class="n">energy</span><span class="p">(</span><span class="mi">1</span><span class="p">))</span>
-
-<span class="w">    </span><span class="c">! copy from Python into local buffers (isolated from Python)</span>
+<span class="w">    </span><span class="c">! copy from Python into Fortran-owned buffers (isolated from Python)</span>
 <span class="w">    </span><span class="k">call </span><span class="n">PyObj</span><span class="p">%</span><span class="n">get</span><span class="p">(</span><span class="s1">&#39;forces&#39;</span><span class="p">,</span><span class="w"> </span><span class="n">forces</span><span class="p">,</span><span class="w"> </span><span class="n">readonly</span><span class="o">=</span><span class="p">.</span><span class="n">true</span><span class="p">.)</span>
 <span class="w">    </span><span class="k">call </span><span class="n">PyObj</span><span class="p">%</span><span class="n">get</span><span class="p">(</span><span class="s1">&#39;energy&#39;</span><span class="p">,</span><span class="w"> </span><span class="n">energy</span><span class="p">,</span><span class="w"> </span><span class="n">readonly</span><span class="o">=</span><span class="p">.</span><span class="n">true</span><span class="p">.)</span>
 
@@ -596,22 +592,23 @@ $<span class="w"> </span>python3<span class="w"> </span>user_script.py
 <span class="w">    </span><span class="k">call </span><span class="n">PyObj</span><span class="p">%</span><span class="n">finalise</span><span class="p">()</span>
 <span class="w">    </span><span class="k">deallocate</span><span class="p">(</span><span class="n">PyObj</span><span class="p">)</span>
 <span class="w">    </span><span class="k">deallocate</span><span class="p">(</span><span class="n">forces</span><span class="p">,</span><span class="w"> </span><span class="n">energy</span><span class="p">)</span>
+<span class="w">    </span><span class="n">interface_app</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">0</span>
 
 <span class="k">endfunction </span><span class="n">interface_app</span>
 </code></pre></div>
 
 <p><code>readonly=.true.</code> forces a copy from Python. Changes reach Python only if you call <code>%set</code> afterwards. This mode is safer against accidental corruption, at the cost of the extra copy.</p>
 <h3 id="13-callback-functions">1.3 Callback functions</h3>
-<p>Callback functions allow Fortran to invoke Python code at runtime. This makes it possible to inject Python functionality, for example a machine-learning model or a custom analysis routine, into the Fortran execution flow with minimal changes to the existing codebase. On the Python side, a callable is placed in <code>_kwargs</code> and converted to a C function pointer by <code>py2f()</code>. On the Fortran side, the pointer is retrieved with <code>dictType%get</code> and bound to a procedure pointer using <code>c_f_procpointer</code>.</p>
+<p>Callback functions allow Fortran to invoke Python code at runtime. This makes it possible to inject Python functionality, for example a machine-learning model or a custom analysis routine, into the Fortran execution flow with minimal changes to the existing codebase. On the Python side, a function is placed in <code>_kwargs</code> and converted to a C function pointer by <code>py2f()</code>. On the Fortran side, the pointer is retrieved with <code>dictType%get</code> and bound to a procedure pointer using <code>c_f_procpointer</code>.</p>
 <h4 id="python-side">Python side</h4>
-<p>Place the callable in <code>_kwargs</code>:</p>
+<p>Place the function in <code>_kwargs</code>:</p>
 <div class="highlight"><pre><span></span><code><span class="n">_kwargs</span> <span class="o">=</span> <span class="p">{</span>
             <span class="s1">&#39;callback&#39;</span> <span class="p">:</span> <span class="n">callback</span><span class="p">,</span>
             <span class="o">...</span>
           <span class="p">}</span>
 </code></pre></div>
 
-<p><code>py2f()</code> wraps the callable as a C function pointer via <code>ctypes.CFUNCTYPE</code>. The return type defaults to <code>c_long</code> (<code>INTEGER(8)</code>); if the callable has type hints, <code>py2f()</code> inspects them to select the appropriate return type (e.g., <code>float</code> maps to <code>c_double</code>).</p>
+<p><code>py2f()</code> wraps a Python function (<code>def</code> or <code>lambda</code>) as a C function pointer via <code>ctypes.CFUNCTYPE</code>. Other callables, such as bound methods, instances with <code>__call__</code>, and <code>functools.partial</code> objects, are skipped. The C function takes one pointer argument, so the Python function must accept one positional argument: declare it as <code>def callback(*args)</code>, as in the examples below. If the function has no parameters, calling it raises a <code>TypeError</code> inside the callback and Fortran receives an undefined value. The return type defaults to <code>c_long</code> (<code>INTEGER(8)</code>); if the function has type hints, <code>py2f()</code> inspects them to select the appropriate return type (e.g., <code>float</code> maps to <code>c_double</code>).</p>
 <h4 id="accessing-the-owning-object">Accessing the owning object</h4>
 <p>To allow the callback to access the owning object's data when invoked from Fortran, attach the object to the function as an attribute:</p>
 <div class="highlight"><pre><span></span><code><span class="n">callback</span><span class="o">.</span><span class="n">obj</span> <span class="o">=</span> <span class="bp">self</span>   <span class="c1"># &#39;obj&#39; is an arbitrary attribute name</span>
@@ -662,7 +659,7 @@ $<span class="w"> </span>python3<span class="w"> </span>user_script.py
 <h4 id="lifetime-and-error-handling">Lifetime and error handling</h4>
 <ul>
 <li>Keep the Python callable and its owning object alive for as long as the Fortran side may invoke the callback. <code>py2f()</code> does not extend lifetimes.</li>
-<li>If a Python exception is raised inside the callback, catch it within the callback itself. An uncaught exception cannot propagate back through Fortran and will crash the program.</li>
+<li>If a Python exception is raised inside the callback, catch it within the callback itself. An uncaught exception cannot propagate back through Fortran: ctypes prints it to stderr and Fortran receives an undefined return value.</li>
 </ul>
 <h3 id="14-advanced-class-features">1.4 Advanced class features</h3>
 <p><a href="#11-getting-started">Section 1.1</a> shows only <code>_kwargs</code>. For larger applications, especially those with resizable arrays, structured data, or class hierarchies, DL_PY2F provides additional class attributes that automate initialisation and manage a columnar backing store.</p>
@@ -1027,6 +1024,7 @@ Attributes that live only on the Python side. When <code>_internals</code> is li
 <span class="k">call </span><span class="n">PyObj</span><span class="p">%</span><span class="n">get</span><span class="p">(</span><span class="s1">&#39;energy&#39;</span><span class="p">,</span><span class="w"> </span><span class="n">onedimdbl</span><span class="p">,</span><span class="w"> </span><span class="n">readonly</span><span class="o">=</span><span class="p">.</span><span class="n">true</span><span class="p">.)</span>
 <span class="n">onedimdbl</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">onedimdbl</span><span class="w"> </span><span class="o">*</span><span class="w"> </span><span class="mf">1.5</span>
 <span class="k">call </span><span class="n">PyObj</span><span class="p">%</span><span class="n">set</span><span class="p">(</span><span class="s1">&#39;energy&#39;</span><span class="p">,</span><span class="w"> </span><span class="n">onedimdbl</span><span class="p">)</span>
+<span class="k">deallocate</span><span class="p">(</span><span class="n">onedimdbl</span><span class="p">)</span>
 </code></pre></div>
 
 <h4 id="introspection-routines">Introspection routines</h4>
@@ -1096,9 +1094,9 @@ Attributes that live only on the Python side. When <code>_internals</code> is li
 <td>Placeholder; not accessible from Fortran</td>
 </tr>
 <tr>
-<td>callable</td>
+<td>function</td>
 <td><code>c_funptr</code></td>
-<td>C function pointer; keep the Python callable alive; see <a href="#13-callback-functions">section 1.3</a></td>
+<td>C function pointer (<code>def</code> or <code>lambda</code> only); keep the Python function alive; see <a href="#13-callback-functions">section 1.3</a></td>
 </tr>
 <tr>
 <td>nested object</td>
@@ -1550,8 +1548,8 @@ Attributes that live only on the Python side. When <code>_internals</code> is li
 <h3 id="31-error-handling-and-diagnostics">3.1 Error handling and diagnostics</h3>
 <p><strong>Python-to-Fortran errors</strong></p>
 <ul>
-<li><em>Fortran side:</em> Requesting a key that does not exist terminates the process for scalar getters and callback getters (Fortran has no exception mechanism). Nested‑object getters (<code>getPyPtr</code>) and query routines (<code>enquireShape</code>, <code>enquireType</code>) print a warning but do not terminate. This inconsistent behaviour will be improved in a future version.</li>
-<li><em>Python side:</em> In <code>py2f()</code>, an unsupported type in <code>_kwargs</code> prints a message to stdout and the field is skipped.</li>
+<li><em>Fortran side:</em> Requesting a key that does not exist terminates the process for scalar getters and callback getters (Fortran has no exception mechanism). The callback getter also terminates the process when the value of the key is not a function. Nested‑object getters (<code>getPyPtr</code>) and query routines (<code>enquireShape</code>, <code>enquireType</code>) print a warning but do not terminate. This inconsistent behaviour will be improved in a future version.</li>
+<li><em>Python side:</em> <code>py2f()</code> skips an entry of an unsupported type in <code>_kwargs</code> and reports it on stdout only with <code>debug &gt; 2</code> (not for nested objects).</li>
 </ul>
 <p><strong>Fortran-to-Python errors</strong></p>
 <ul>
@@ -1659,11 +1657,11 @@ See <a href="#getting-dl_py2f">Getting DL_PY2F</a> for instructions on installin
 <li><strong>Character arrays.</strong> Due to 8-byte alignment, only the first character of each element in a <code>numpy.S</code> array reaches Fortran. 2D character arrays are not supported.</li>
 <li><strong>int32 partially tested.</strong> The int32 paths remain functional but receive less testing than int64. Prefer int64 for new code.</li>
 <li><strong>Not thread‑safe.</strong> The internal data structures (e.g., the <code>dictType</code> linked list on the Fortran side, the struct cache on the Python side) have no locking. If multiple threads access the same <code>dictType</code> handle or call <code>py2f()</code> concurrently, data corruption or crashes can occur. All access to shared handles must be serialised by the application developer. This is a common limitation of Fortran data structures in general, as the language has no built-in concurrency primitives such as mutexes.</li>
-<li><strong>Callback exceptions.</strong> If a Python exception is raised inside a callback, it must be caught within the callback itself. An uncaught exception cannot propagate back through Fortran and will crash the program.</li>
+<li><strong>Callback exceptions.</strong> If a Python exception is raised inside a callback, it must be caught within the callback itself. An uncaught exception cannot propagate back through Fortran: ctypes prints it to stderr and Fortran receives an undefined return value.</li>
 <li><strong>Complex types.</strong> Supported on the Fortran-to-Python path via struct wrappers (<code>c_complex4</code>, <code>c_complex8</code>). Complex arrays are not yet supported on the Python-to-Fortran path but will be added in a future version.</li>
 <li><strong>Unknown dtypes.</strong> Record and void dtypes (structured arrays) are mapped to <code>REAL(8)</code> views; other unrecognised dtypes cause the field to be skipped with a warning.</li>
 <li><strong>Strided views.</strong> <code>py2f()</code> passes the raw memory address without checking strides. Non‑contiguous NumPy views will produce incorrect data on the Fortran side; ensure arrays are contiguous before calling <code>py2f()</code>.</li>
-<li><strong>Scalar getter leak.</strong> The scalar getters (<code>getInt</code>, <code>getIntCLong</code>, <code>getReal</code>, <code>getDouble</code>, <code>getLogical</code>, <code>getCLogical</code>, <code>getChar</code>) leak a small amount of memory per call due to a workaround for a gfortran limitation. The leak is almost negligible: each call leaks roughly 32–64 bytes, so even an MD simulation that invokes scalar getters one million times would accumulate only about 30–60 MB, which is insignificant compared to the memory footprint of a typical simulation.</li>
+<li><strong>Scalar getter leak.</strong> <code>getChar</code> and <code>getCCharArray</code> leak one 255-character copy per call, and <code>getCLogical</code> leaks one <code>logical(c_bool)</code> copy per call. The other scalar getters do not leak.</li>
 </ul>
 <h3 id="33-mpi-multi-instance-usage">3.3 MPI / multi-instance usage</h3>
 <p>DL_PY2F itself does not call <code>MPI_Init</code> or <code>MPI_Finalize</code>, nor does it manage MPI communicators. MPI lifecycle and communicator management are entirely the application developer's responsibility. Two patterns are supported, and the choice between them depends on the trade-off between simplicity and memory efficiency.</p>
@@ -1700,6 +1698,7 @@ See <a href="#getting-dl_py2f">Getting DL_PY2F</a> for instructions on installin
 <span class="w">    </span><span class="k">nullify</span><span class="p">(</span><span class="n">forces</span><span class="p">)</span>
 
 <span class="w">    </span><span class="k">call </span><span class="n">MPI_FINALIZE</span><span class="p">(</span><span class="n">ierror</span><span class="p">)</span>
+<span class="w">    </span><span class="n">interface_app</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">0</span>
 
 <span class="k">endfunction </span><span class="n">interface_app</span>
 </code></pre></div>
@@ -1895,6 +1894,7 @@ See <a href="#getting-dl_py2f">Getting DL_PY2F</a> for instructions on installin
 <span class="k">call </span><span class="n">PyObj</span><span class="p">%</span><span class="n">get</span><span class="p">(</span><span class="s1">&#39;tags&#39;</span><span class="p">,</span><span class="w"> </span><span class="n">tags</span><span class="p">,</span><span class="w"> </span><span class="n">readonly</span><span class="o">=</span><span class="p">.</span><span class="n">true</span><span class="p">.)</span>
 <span class="n">tags</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">tags</span><span class="w"> </span><span class="o">+</span><span class="w"> </span><span class="mi">100</span>
 <span class="k">call </span><span class="n">PyObj</span><span class="p">%</span><span class="n">set</span><span class="p">(</span><span class="s1">&#39;tags&#39;</span><span class="p">,</span><span class="w"> </span><span class="n">tags</span><span class="p">)</span>
+<span class="k">deallocate</span><span class="p">(</span><span class="n">tags</span><span class="p">)</span>
 <span class="cp">#else</span>
 <span class="c">! gfortran/ifort/ifx/flang: direct read/write access</span>
 <span class="k">call </span><span class="n">PyObj</span><span class="p">%</span><span class="n">get</span><span class="p">(</span><span class="s1">&#39;tags&#39;</span><span class="p">,</span><span class="w"> </span><span class="n">tags</span><span class="p">)</span>

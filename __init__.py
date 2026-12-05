@@ -202,6 +202,8 @@ def py2f(obj, debug=0, byref=False):
         try:
             selectcases[__getType(getattr(obj, key))]
         except (KeyError, TypeError):
+            if debug > 2:
+                print(f' >>> DL_PY2F WARNING: Entry "{key}" of {type(getattr(obj, key))} is skipped as its type is not supported.')
             continue
         try:
             isRec = getattr(obj, key).dtype.name.startswith('record')
