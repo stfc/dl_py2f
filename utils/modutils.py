@@ -48,9 +48,14 @@ def isLinked(modname, location):
     lib = getSharedLib(modname, location)
     if modname in [ 'parallel' ]:
         return True
+    if lib is None:
+        return False
     try:
         return bool(lib.islinked())
-    except:
+    except AttributeError:
+        return False
+    except Exception as _e:
+        print(f'\n >>> DL_PY2F WARNING: The library of "{modname}" could not be queried ({type(_e).__name__}: {_e}).', flush=True)
         return False
 def getSharedLib(modname, location, mode=RTLD_GLOBAL, debug=0):
     libname = getSharedLibname(modname)

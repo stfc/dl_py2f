@@ -22,7 +22,7 @@ from . import miscutils
 def getFlattenedIter(iter, sort=True):
     from itertools   import chain
     from collections import abc, OrderedDict
-    if not hasattr(iter, '__len__'):
+    if isinstance(iter, str) or not hasattr(iter, '__len__'):
         iter = [ iter ]
     l = [ [ j for j in i ] if isinstance(i, abc.Iterable) and not isinstance(i, str) else
           [ i ] for i in iter ]
@@ -32,7 +32,7 @@ def getFlattenedIter(iter, sort=True):
         return list(OrderedDict.fromkeys(chain.from_iterable(l)))
 def getFlattened(iter, unique=True):
     from numpy    import array, dtype, setdiff1d, __version__
-    from warnings import filterwarnings
+    from warnings import catch_warnings, simplefilter
     from numpy.lib import NumpyVersion
     if NumpyVersion(__version__) >= '2.0.0b1':
         from numpy.exceptions import VisibleDeprecationWarning
@@ -41,45 +41,49 @@ def getFlattened(iter, unique=True):
     if type(iter) in [dict]:
         return iter
     try:
-        with filterwarnings('error', category=VisibleDeprecationWarning) as filter:
+        with catch_warnings():
+            simplefilter('error', category=VisibleDeprecationWarning)
             try:
                 abuff = array(iter)
             except:
                 abuff = array(iter, dtype=object)
-        if abuff.dtype != dtype('O'):
-            return abuff.ravel().tolist()
+        if abuff.dtype != dtype('O') and not isinstance(iter, (str, bytes)):
+            flattened = abuff.ravel().tolist()
+            if unique:
+                flattened = list(dict.fromkeys(flattened))
+            return tuple(flattened) if isinstance(iter, tuple) else flattened
     except:
         pass
-    filterwarnings('error')
-    try:
-        flattened = type(iter)()
-        type_iter = type(iter)
-    except:
-        flattened = list()
-        type_iter = list
-    for item in iter:
-        if type(item) is type_iter:
-            tmp = getFlattened(item, unique=unique)
-            for t in tmp:
-                if t in flattened and unique:
-                    flattened.remove(t)
-                flattened += type_iter([t])
-        else:
-            if unique:
-                try:
-                    item = setdiff1d(item, flattened)
-                except RuntimeWarning:
-                    item = [item]
-                try:
-                    flattened += type_iter(type_iter(item))
-                except:
-                    flattened += type_iter([item])
-            elif not unique:
-                try:
-                    flattened += type_iter(type_iter(item))
-                except:
-                    flattened += type_iter([item])
-    filterwarnings('default')
+    with catch_warnings():
+        simplefilter('error')
+        try:
+            flattened = type(iter)()
+            type_iter = type(iter)
+        except:
+            flattened = list()
+            type_iter = list
+        for item in iter:
+            if type(item) is type_iter:
+                tmp = getFlattened(item, unique=unique)
+                for t in tmp:
+                    if t in flattened and unique:
+                        flattened.remove(t)
+                    flattened += type_iter([t])
+            else:
+                if unique:
+                    try:
+                        item = setdiff1d(item, flattened)
+                    except RuntimeWarning:
+                        item = [item]
+                    try:
+                        flattened += type_iter(type_iter(item))
+                    except:
+                        flattened += type_iter([item])
+                elif not unique:
+                    try:
+                        flattened += type_iter(type_iter(item))
+                    except:
+                        flattened += type_iter([item])
     return flattened
 def getFlattenedOLD(iter, unique=True):
     flattened = type(iter)()

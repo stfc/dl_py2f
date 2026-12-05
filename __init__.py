@@ -21,7 +21,7 @@ __author__     = [ 'You Lu', 'Thomas W. Keal' ]
 __copyright__  = 'Copyright (C) 2025 The authors of DL_PY2F'
 __credits__    = [ 'You Lu', 'Thomas W. Keal' ]
 __license__    = 'LGPLv3'
-__version__    = '1.4.1'
+__version__    = '1.4.2'
 __maintainer__ = __author__[0]
 __email__      = 'you.lu@stfc.ac.uk'
 __status__     = ''
@@ -199,9 +199,14 @@ def py2f(obj, debug=0, byref=False):
     for key, default_val in _kwargs:
         if key.startswith('_'):
             continue
+        oftype = ''
         try:
-            selectcases[__getType(getattr(obj, key))]
+            foo    = getattr(obj, key)
+            oftype = f' of {type(foo)}'
+            selectcases[__getType(foo)]
         except (KeyError, TypeError):
+            if debug > 2:
+                print(f' >>> DL_PY2F WARNING: Entry "{key}"{oftype} is skipped as its type is not supported.')
             continue
         try:
             isRec = getattr(obj, key).dtype.name.startswith('record')
@@ -256,6 +261,8 @@ def py2f(obj, debug=0, byref=False):
     fields.insert(2, ('_address', c_long))
     initialiser.insert(2, addressof(obj))
     fields.insert(3, ('width', c_long))
+    if getattr(obj, '_fields', ()) and not hasattr(obj, __arrname):
+        raise RuntimeError(f' >>> DL_PY2F ERROR: {type(obj).__name__} has _fields but no master array {__arrname}.')
     try:
         if hasattr(obj, __arrname):
             _abuff = getattr(obj, __arrname)

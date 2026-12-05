@@ -55,10 +55,13 @@ def getExtension(filename, lower=True):
             return path.splitext(filename)[1][1:]
     else:
         return ''
-def getExtensionWithDot(filename):
+def getExtensionWithDot(filename, lower=True):
     from os.path import splitext
     if splitext(filename)[1]:
-        return splitext(filename)[1]
+        if lower:
+            return splitext(filename)[1].lower()
+        else:
+            return splitext(filename)[1]
     else:
         return None
 def getOutName(filename):
@@ -77,16 +80,20 @@ def rename(filename, newname):
     from os import path, replace
     if path.isfile(filename):
         replace(filename, newname)
-def archiveFile(filename, dir='.', copy=False, suffix='.OLD'):
+def archiveFile(filename, dir='.', copy=False, suffix='.OLD', keep_extension=False):
     from os     import getcwd, listdir, path, sep
     from shutil import copyfile
     if type(filename) is tuple or type(filename) is list:
         for f in filename:
-            archiveFile(f, dir=dir, suffix=suffix)
+            archiveFile(f, dir=dir, copy=copy, suffix=suffix, keep_extension=keep_extension)
     elif type(filename) == str:
         if not path.isdir(dir):
             archiveDir(dir)
-        dest = path.join(getcwd(), dir, filename.split(sep)[-1]+suffix)
+        if keep_extension:
+            ext = getExtensionWithDot(filename, lower=False)
+        else:
+            ext = ''
+        dest = path.join(getcwd(), dir, filename.split(sep)[-1].removesuffix(ext or '')+suffix+(ext or ''))
         if copy:
             copyfile(filename, dest)
         else:
@@ -102,6 +109,13 @@ def archiveDir(dirname, suffix='.OLD', mkdir=True):
         pass
     if mkdir:
         md(dirname)
+def prependDir(dirname, filenames):
+    from os.path import join
+    if filenames is None:
+        return None
+    if type(filenames) in [ list, tuple ]:
+        return type(filenames)(prependDir(dirname, _f) for _f in filenames)
+    return join(dirname, filenames)
 def getChoppedMasks(filename, section_key, closing_key='', return_start_lines=False):
     from numpy import arange, array, append, char, searchsorted
     with open(filename, 'r') as fp:

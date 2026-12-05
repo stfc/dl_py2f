@@ -794,6 +794,7 @@ module DL_PY2F
         class(dictType) , intent(in) :: metaObj
         character(len=*), intent(in) :: key
         class(*)        , pointer    :: val
+        class(*)        , pointer    :: inner
         if(associated(metaObj%key)) then
             if(metaObj%key.eq.key) then
                 allocate(val, source=metaObj%scalar)
@@ -811,7 +812,9 @@ module DL_PY2F
                     print *
                     call exit(999)
                 else
-                    allocate(val, source=returnScalar(metaObj%next, key))
+                    inner => returnScalar(metaObj%next, key)
+                    allocate(val, source=inner)
+                    deallocate(inner)
                 endif
             endif
         else
@@ -825,6 +828,11 @@ module DL_PY2F
         if(associated(metaObj%key)) then
             if(metaObj%key.eq.key) then
                 flush(6)
+                if(.not.associated(metaObj%cfuncptr)) then
+                    print *, '>>> DL_PY2F ERROR: keyword "', key, '" is not a function.'
+                    print *
+                    call exit(999)
+                endif
                 val => metaObj%cfuncptr
             else
                 if(.not.associated(metaObj%next)) then
@@ -952,11 +960,7 @@ module DL_PY2F
                     allocate(onedimint(metaObj%sizem), source=metaObj%onedimint)
                 endif
             else
-                if(keepReference) then
-                    onedimint => returnOneDimInt(metaObj%next, key, keepReference)
-                else
-                    allocate(onedimint(returnSize(metaObj%next, key)), source=returnOneDimInt(metaObj%next, key, keepReference))
-                endif
+                onedimint => returnOneDimInt(metaObj%next, key, keepReference)
             endif
         else
             print *, '>>> DL_PY2F ERROR: keyword "', key, '" not found in dictionary.'
@@ -967,7 +971,6 @@ module DL_PY2F
         character(len=*)         , intent(in)           :: key
         integer(kind=4) , pointer                       :: twodimint(:,:)
         logical                  , intent(in), optional :: keepRef
-        integer                                         :: shp(2)
         logical                                         :: keepReference
         if(present(keepRef)) then
             keepReference = keepRef
@@ -980,12 +983,7 @@ module DL_PY2F
                     allocate(twodimint(metaObj%sizem, metaObj%sizen), source=metaObj%twodimint)
                 endif
             else
-                if(keepReference) then
-                    twodimint => returnTwoDimInt(metaObj%next, key, keepReference)
-                else
-                    shp = enquireShape(metaObj%next, key)
-                    allocate(twodimint(shp(1), shp(2)), source=returnTwoDimInt(metaObj%next, key, keepReference))
-                endif
+                twodimint => returnTwoDimInt(metaObj%next, key, keepReference)
             endif
         else
             print *, '>>> DL_PY2F ERROR: keyword "', key, '" not found in dictionary.'
@@ -1008,11 +1006,7 @@ module DL_PY2F
                     allocate(onedimlng(metaObj%sizem), source=metaObj%onedimlng)
                 endif
             else
-                if(keepReference) then
-                    onedimlng => returnOneDimLng(metaObj%next, key, keepReference)
-                else
-                    allocate(onedimlng(returnSize(metaObj%next, key)), source=returnOneDimLng(metaObj%next, key, keepReference))
-                endif
+                onedimlng => returnOneDimLng(metaObj%next, key, keepReference)
             endif
         else
             print *, '>>> DL_PY2F ERROR: keyword "', key, '" not found in dictionary.'
@@ -1023,7 +1017,6 @@ module DL_PY2F
         character(len=*)         , intent(in)           :: key
         integer(kind=8) , pointer                       :: twodimlng(:,:)
         logical                  , intent(in), optional :: keepRef
-        integer                                         :: shp(2)
         logical                                         :: keepReference
         if(present(keepRef)) then
             keepReference = keepRef
@@ -1036,12 +1029,7 @@ module DL_PY2F
                     allocate(twodimlng(metaObj%sizem, metaObj%sizen), source=metaObj%twodimlng)
                 endif
             else
-                if(keepReference) then
-                    twodimlng => returnTwoDimLng(metaObj%next, key, keepReference)
-                else
-                    shp = enquireShape(metaObj%next, key)
-                    allocate(twodimlng(shp(1), shp(2)), source=returnTwoDimLng(metaObj%next, key, keepReference))
-                endif
+                twodimlng => returnTwoDimLng(metaObj%next, key, keepReference)
             endif
         else
             print *, '>>> DL_PY2F ERROR: keyword "', key, '" not found in dictionary.'
@@ -1064,11 +1052,7 @@ module DL_PY2F
                     allocate(onedimdbl(metaObj%sizem), source=metaObj%onedimdbl)
                 endif
             else
-                if(keepReference) then
-                    onedimdbl => returnOneDimDbl(metaObj%next, key, keepReference)
-                else
-                    allocate(onedimdbl(returnSize(metaObj%next, key)), source=returnOneDimDbl(metaObj%next, key, keepReference))
-                endif
+                onedimdbl => returnOneDimDbl(metaObj%next, key, keepReference)
             endif
         else
             print *, '>>> DL_PY2F ERROR: keyword "', key, '" not found in dictionary.'
@@ -1079,7 +1063,6 @@ module DL_PY2F
         character(len=*)         , intent(in)           :: key
         real(kind=8)    , pointer                       :: twodimdbl(:,:)
         logical                  , intent(in), optional :: keepRef
-        integer                                         :: shp(2)
         logical                                         :: keepReference
         if(present(keepRef)) then
             keepReference = keepRef
@@ -1092,12 +1075,7 @@ module DL_PY2F
                     allocate(twodimdbl(metaObj%sizem, metaObj%sizen), source=metaObj%twodimdbl)
                 endif
             else
-                if(keepReference) then
-                    twodimdbl => returnTwoDimDbl(metaObj%next, key, keepReference)
-                else
-                    shp = enquireShape(metaObj%next, key)
-                    allocate(twodimdbl(shp(1), shp(2)), source=returnTwoDimDbl(metaObj%next, key, keepReference))
-                endif
+                twodimdbl => returnTwoDimDbl(metaObj%next, key, keepReference)
             endif
         else
             print *, '>>> DL_PY2F ERROR: keyword "', key, '" not found in dictionary.'
@@ -1131,7 +1109,7 @@ module DL_PY2F
                     type is(real(kind=8))
                         selecttype(tmp=>metaObj%scalar)
                             type is(real(kind=8))
-                                tmp = int(val, kind=8)
+                                tmp = val
                         endselect
                 endselect
             else
@@ -1260,8 +1238,10 @@ module DL_PY2F
         character(len=*), intent(in)  :: key
         integer(kind=4) , intent(out) :: val
         type(dictType)  , pointer     :: metaObjPtr
+        class(*)        , pointer     :: scalar
         allocate(metaObjPtr, source=metaObj)
-        selecttype(tmp=>metaObjPtr%returnScalar(key))
+        scalar => metaObjPtr%returnScalar(key)
+        selecttype(tmp=>scalar)
             type is(integer(kind=4))
                 val = tmp
             type is(integer(kind=8))
@@ -1271,6 +1251,7 @@ module DL_PY2F
             type is(logical(c_bool))
                 val = merge(1, 0, tmp)
         endselect
+        deallocate(scalar)
         deallocate(metaObjPtr)
     endsubroutine getInt
     subroutine getIntCLong(metaObj, key, val)
@@ -1278,13 +1259,16 @@ module DL_PY2F
         character(len=*), intent(in)  :: key
         integer(kind=8) , intent(out) :: val
         type(dictType)  , pointer     :: metaObjPtr
+        class(*)        , pointer     :: scalar
         allocate(metaObjPtr, source=metaObj)
-        selecttype(tmp=>metaObjPtr%returnScalar(key))
+        scalar => metaObjPtr%returnScalar(key)
+        selecttype(tmp=>scalar)
             type is(integer(kind=4))
                 val = tmp
             type is(integer(kind=8))
                 val = tmp
         endselect
+        deallocate(scalar)
         deallocate(metaObjPtr)
     endsubroutine getIntCLong
     subroutine getReal(metaObj, key, val)
@@ -1292,13 +1276,16 @@ module DL_PY2F
         character(len=*), intent(in)  :: key
         real(kind=4)    , intent(out) :: val
         type(dictType)  , pointer     :: metaObjPtr
+        class(*)        , pointer     :: scalar
         allocate(metaObjPtr, source=metaObj)
-        selecttype(tmp=>metaObjPtr%returnScalar(key))
+        scalar => metaObjPtr%returnScalar(key)
+        selecttype(tmp=>scalar)
             type is(real(kind=4))
                 val = tmp
             type is(real(kind=8))
                 val = real(tmp, kind=4)
         endselect
+        deallocate(scalar)
         deallocate(metaObjPtr)
     endsubroutine getReal
     subroutine getDouble(metaObj, key, val)
@@ -1306,13 +1293,16 @@ module DL_PY2F
         character(len=*), intent(in)  :: key
         real(kind=8)    , intent(out) :: val
         type(dictType)  , pointer     :: metaObjPtr
+        class(*)        , pointer     :: scalar
         allocate(metaObjPtr, source=metaObj)
-        selecttype(tmp=>metaObjPtr%returnScalar(key))
+        scalar => metaObjPtr%returnScalar(key)
+        selecttype(tmp=>scalar)
             type is(real(kind=4))
                 val = real(tmp, kind=8)
             type is(real(kind=8))
                 val = tmp
         endselect
+        deallocate(scalar)
         deallocate(metaObjPtr)
     endsubroutine getDouble
     subroutine getOneDimInt(metaObj, key, array, readonly)
@@ -1327,11 +1317,7 @@ module DL_PY2F
             keepReference = .not.readonly
         endif
         allocate(metaObjPtr, source=metaObj)
-        if(keepReference) then
-            array => metaObjPtr%returnOneDimInt(key, keepReference)
-        else
-            allocate(array, source=metaObjPtr%returnOneDimInt(key, keepReference))
-        endif
+        array => metaObjPtr%returnOneDimInt(key, keepReference)
         deallocate(metaObjPtr)
     endsubroutine getOneDimInt
     subroutine getTwoDimInt(metaObj, key, array, readonly)
@@ -1346,11 +1332,7 @@ module DL_PY2F
             keepReference = .not.readonly
         endif
         allocate(metaObjPtr, source=metaObj)
-        if(keepReference) then
-            array => metaObjPtr%returnTwoDimInt(key, keepReference)
-        else
-            allocate(array, source=metaObjPtr%returnTwoDimInt(key, keepReference))
-        endif
+        array => metaObjPtr%returnTwoDimInt(key, keepReference)
         deallocate(metaObjPtr)
     endsubroutine getTwoDimInt
     subroutine getOneDimLng(metaObj, key, array, readonly)
@@ -1365,11 +1347,7 @@ module DL_PY2F
             keepReference = .not.readonly
         endif
         allocate(metaObjPtr, source=metaObj)
-        if(keepReference) then
-            array => metaObjPtr%returnOneDimLng(key, keepReference)
-        else
-            allocate(array, source=metaObjPtr%returnOneDimLng(key, keepReference))
-        endif
+        array => metaObjPtr%returnOneDimLng(key, keepReference)
         deallocate(metaObjPtr)
     endsubroutine getOneDimLng
     subroutine getTwoDimLng(metaObj, key, array, readonly)
@@ -1384,11 +1362,7 @@ module DL_PY2F
             keepReference = .not.readonly
         endif
         allocate(metaObjPtr, source=metaObj)
-        if(keepReference) then
-            array => metaObjPtr%returnTwoDimLng(key, keepReference)
-        else
-            allocate(array, source=metaObjPtr%returnTwoDimLng(key, keepReference))
-        endif
+        array => metaObjPtr%returnTwoDimLng(key, keepReference)
         deallocate(metaObjPtr)
     endsubroutine getTwoDimLng
     subroutine getOneDimDbl(metaObj, key, array, readonly)
@@ -1403,11 +1377,7 @@ module DL_PY2F
             keepReference = .not.readonly
         endif
         allocate(metaObjPtr, source=metaObj)
-        if(keepReference) then
-            array => metaObjPtr%returnOneDimDbl(key, keepReference)
-        else
-            allocate(array, source=metaObjPtr%returnOneDimDbl(key, keepReference))
-        endif
+        array => metaObjPtr%returnOneDimDbl(key, keepReference)
         deallocate(metaObjPtr)
     endsubroutine getOneDimDbl
     subroutine getTwoDimDbl(metaObj, key, array, readonly)
@@ -1422,11 +1392,7 @@ module DL_PY2F
             keepReference = .not.readonly
         endif
         allocate(metaObjPtr, source=metaObj)
-        if(keepReference) then
-            array => metaObjPtr%returnTwoDimDbl(key, keepReference)
-        else
-            allocate(array, source=metaObjPtr%returnTwoDimDbl(key, keepReference))
-        endif
+        array => metaObjPtr%returnTwoDimDbl(key, keepReference)
         deallocate(metaObjPtr)
     endsubroutine getTwoDimDbl
     subroutine getCCharArray(metaObj, key, array)
@@ -1454,10 +1420,12 @@ module DL_PY2F
         endtype charType
         type(charType)  , pointer              :: charbuff
         type(dictType)  , pointer     :: metaObjPtr
+        class(*)        , pointer     :: scalar
         allocate(metaObjPtr, source=metaObj)
-        charbuff => metaObjPtr%returnScalar(key)
+        scalar => metaObjPtr%returnScalar(key)
+        charbuff => scalar
         val => charbuff%char
-        selecttype(gnu=>metaObjPtr%returnScalar(key))
+        selecttype(gnu=>scalar)
             type is(character(*))
                 if(trim(gnu).ne."") then
                     val => gnu
@@ -1479,11 +1447,14 @@ module DL_PY2F
         character(len=*), intent(in)  :: key
         logical         , intent(out) :: val
         type(dictType)  , pointer     :: metaObjPtr
+        class(*)        , pointer     :: scalar
         allocate(metaObjPtr, source=metaObj)
-        selecttype(tmp=>metaObjPtr%returnScalar(key))
+        scalar => metaObjPtr%returnScalar(key)
+        selecttype(tmp=>scalar)
             type is(logical(c_bool))
                 val = merge(.true., .false., tmp)
         endselect
+        deallocate(scalar)
         deallocate(metaObjPtr)
     endsubroutine getLogical
     subroutine getCLogical(metaObj, key, val)

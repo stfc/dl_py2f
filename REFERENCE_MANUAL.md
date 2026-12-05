@@ -1,4 +1,4 @@
-# DL_PY2F — Reference Manual (v1.4.1)
+# DL_PY2F — Reference Manual (v1.4.2)
 
 *20 July 2026*
 
@@ -347,13 +347,14 @@ integer(c_int) function interface_app(objPtr) bind(c)
     call PyObj%finalise()
     deallocate(PyObj)
     nullify(energy, forces)
+    interface_app = 0
 
 endfunction interface_app
 ```
 `energy` and `forces` point directly into the NumPy buffers. No copies are made, and modifications are reflected on the Python side immediately. If Fortran `deallocate`s an aliased pointer, it corrupts Python memory; always use `nullify` instead.
 
 #### Mode B: safe mode (explicit copy and set)
-In this mode the developer allocates separate Fortran buffers and explicitly controls when data is read from and written back to Python.
+In this mode `%get` returns separate Fortran buffers owned by the developer, who explicitly controls when data is written back to Python.
 ```fortran
 integer(c_int) function interface_app(objPtr) bind(c)
 
@@ -362,16 +363,11 @@ integer(c_int) function interface_app(objPtr) bind(c)
 
     type(PyType), intent(in)  :: objPtr
     type(dictType), pointer   :: PyObj
-    real(kind=8), allocatable :: energy(:), forces(:,:)
-    integer                   :: shp(2)
+    real(kind=8), pointer     :: energy(:), forces(:,:)
 
     allocate(PyObj, source=ptr2dict(objPtr))
 
-    ! query shape and allocate Fortran-owned buffers
-    shp = PyObj%enquireShape('forces')
-    allocate(forces(shp(1),shp(2)), energy(1))
-
-    ! copy from Python into local buffers (isolated from Python)
+    ! copy from Python into Fortran-owned buffers (isolated from Python)
     call PyObj%get('forces', forces, readonly=.true.)
     call PyObj%get('energy', energy, readonly=.true.)
 
@@ -387,6 +383,7 @@ integer(c_int) function interface_app(objPtr) bind(c)
     call PyObj%finalise()
     deallocate(PyObj)
     deallocate(forces, energy)
+    interface_app = 0
 
 endfunction interface_app
 ```
@@ -394,11 +391,11 @@ endfunction interface_app
 
 ### 1.3 Callback functions
 
-Callback functions allow Fortran to invoke Python code at runtime. This makes it possible to inject Python functionality, for example a machine-learning model or a custom analysis routine, into the Fortran execution flow with minimal changes to the existing codebase. On the Python side, a callable is placed in `_kwargs` and converted to a C function pointer by `py2f()`. On the Fortran side, the pointer is retrieved with `dictType%get` and bound to a procedure pointer using `c_f_procpointer`.
+Callback functions allow Fortran to invoke Python code at runtime. This makes it possible to inject Python functionality, for example a machine-learning model or a custom analysis routine, into the Fortran execution flow with minimal changes to the existing codebase. On the Python side, a function is placed in `_kwargs` and converted to a C function pointer by `py2f()`. On the Fortran side, the pointer is retrieved with `dictType%get` and bound to a procedure pointer using `c_f_procpointer`.
 
 #### Python side
 
-Place the callable in `_kwargs`:
+Place the function in `_kwargs`:
 ```python
 _kwargs = {
             'callback' : callback,
@@ -406,7 +403,7 @@ _kwargs = {
           }
 ```
 
-`py2f()` wraps the callable as a C function pointer via `ctypes.CFUNCTYPE`. The return type defaults to `c_long` (`INTEGER(8)`); if the callable has type hints, `py2f()` inspects them to select the appropriate return type (e.g., `float` maps to `c_double`).
+`py2f()` wraps a Python function (`def` or `lambda`) as a C function pointer via `ctypes.CFUNCTYPE`. Other callables, such as bound methods, `functools.partial` objects, and instances with `__call__` but without `_kwargs`, are skipped. A `ctypes.Structure` instance with `_kwargs` is converted as a [nested object](#nested-objects) even if it has `__call__`. The C function has one pointer parameter, which the Fortran interface below omits, so the Python function receives one positional argument with an undefined value: declare it as `def callback(*args)`. The return type is `c_long` (`INTEGER(8)`), or `c_double` if the function has a `-> float` hint. Fortran receives an undefined value if the function has no parameters, or if ctypes cannot convert the returned object to the return type, e.g., `None` from a function without `return` or with a `-> None` hint, or a `float` without a `-> float` hint. In both cases ctypes prints the error to stderr.
 
 #### Accessing the owning object
 
@@ -463,8 +460,8 @@ In safe mode (`readonly=.true.`), the Fortran copy is isolated from the callback
 
 #### Lifetime and error handling
 
-- Keep the Python callable and its owning object alive for as long as the Fortran side may invoke the callback. `py2f()` does not extend lifetimes.
-- If a Python exception is raised inside the callback, catch it within the callback itself. An uncaught exception cannot propagate back through Fortran and will crash the program.
+- Keep the Python function and its owning object alive for as long as the Fortran side may invoke the callback. `py2f()` does not extend lifetimes.
+- If a Python exception is raised inside the callback, catch it within the callback itself. An uncaught exception cannot propagate back through Fortran: ctypes prints it to stderr and Fortran receives an undefined return value.
 
 ### 1.4 Advanced class features
 
@@ -753,6 +750,7 @@ Because Python scalars (`float`, `int`) are immutable, updating a scalar value f
 call PyObj%get('energy', onedimdbl, readonly=.true.)
 onedimdbl = onedimdbl * 1.5
 call PyObj%set('energy', onedimdbl)
+deallocate(onedimdbl)
 ```
 
 #### Introspection routines
@@ -787,7 +785,7 @@ Python scalars and other built-in types are passed by value. They are immutable:
 | `tuple`        | `INTEGER(8)` array           | Same treatment as `list` |
 | `dict`         | null `c_void_p`              | Not passed to Fortran; treated as `None` |
 | `None`         | null `c_void_p`              | Placeholder; not accessible from Fortran |
-| callable       | `c_funptr`                   | C function pointer; keep the Python callable alive; see [section 1.3](#13-callback-functions) |
+| function       | `c_funptr`                   | C function pointer (`def` or `lambda` only); keep the Python function alive; see [section 1.3](#13-callback-functions) |
 | nested object  | `PyType`                     | Recursive `py2f()` conversion; any object with a `_kwargs` attribute qualifies; objects without `_kwargs` are silently skipped; see [section 1.4](#14-advanced-class-features) |
 
 Any type not listed above is silently skipped by `py2f()`.
@@ -1083,8 +1081,8 @@ Key behaviours:
 
 **Python-to-Fortran errors**
 
-- *Fortran side:* Requesting a key that does not exist terminates the process for scalar getters and callback getters (Fortran has no exception mechanism). Nested‑object getters (`getPyPtr`) and query routines (`enquireShape`, `enquireType`) print a warning but do not terminate. This inconsistent behaviour will be improved in a future version.
-- *Python side:* In `py2f()`, an unsupported type in `_kwargs` prints a message to stdout and the field is skipped.
+- *Fortran side:* Passing a key that does not exist terminates the process with an error message for the scalar getters and the callback getter (Fortran has no exception mechanism), but crashes it without a message for the array getters, `getPyPtr`, every setter, `enquireShape`, and `enquireType`. The callback getter also terminates the process when the value of the key is not a function. This inconsistent behaviour will be improved in a future version.
+- *Python side:* `py2f()` skips an entry of an unsupported type in `_kwargs` and reports it on stdout only with `debug > 2` (not for nested objects).
 
 **Fortran-to-Python errors**
 
@@ -1118,7 +1116,7 @@ The Fortran-to-Python path supports `.mod` files generated by all four compiler 
 | OR clang++/flang              | 22           |                                             |
 | OR nvc++/nvfortran            | 26.1         |                               |
 | cmake                         | 3.16         |                               |
-| python3-dev                   | 3.8          |                               |
+| python3-dev                   | 3.9          |                               |
 | python3-numpy                 | 1.21.5       |                               |
 
 The package names above are Ubuntu-based; they may vary on other operating systems.
@@ -1136,11 +1134,11 @@ See [Getting DL_PY2F](#getting-dl_py2f) for instructions on installing from sour
 - **Character arrays.** Due to 8-byte alignment, only the first character of each element in a `numpy.S` array reaches Fortran. 2D character arrays are not supported.
 - **int32 partially tested.** The int32 paths remain functional but receive less testing than int64. Prefer int64 for new code.
 - **Not thread‑safe.** The internal data structures (e.g., the `dictType` linked list on the Fortran side, the struct cache on the Python side) have no locking. If multiple threads access the same `dictType` handle or call `py2f()` concurrently, data corruption or crashes can occur. All access to shared handles must be serialised by the application developer. This is a common limitation of Fortran data structures in general, as the language has no built-in concurrency primitives such as mutexes.
-- **Callback exceptions.** If a Python exception is raised inside a callback, it must be caught within the callback itself. An uncaught exception cannot propagate back through Fortran and will crash the program.
+- **Callback exceptions.** If a Python exception is raised inside a callback, it must be caught within the callback itself. An uncaught exception cannot propagate back through Fortran: ctypes prints it to stderr and Fortran receives an undefined return value.
 - **Complex types.** Supported on the Fortran-to-Python path via struct wrappers (`c_complex4`, `c_complex8`). Complex arrays are not yet supported on the Python-to-Fortran path but will be added in a future version.
 - **Unknown dtypes.** Record and void dtypes (structured arrays) are mapped to `REAL(8)` views; other unrecognised dtypes cause the field to be skipped with a warning.
 - **Strided views.** `py2f()` passes the raw memory address without checking strides. Non‑contiguous NumPy views will produce incorrect data on the Fortran side; ensure arrays are contiguous before calling `py2f()`.
-- **Scalar getter leak.** The scalar getters (`getInt`, `getIntCLong`, `getReal`, `getDouble`, `getLogical`, `getCLogical`, `getChar`) leak a small amount of memory per call due to a workaround for a gfortran limitation. The leak is almost negligible: each call leaks roughly 32–64 bytes, so even an MD simulation that invokes scalar getters one million times would accumulate only about 30–60 MB, which is insignificant compared to the memory footprint of a typical simulation.
+- **Scalar getter leak.** `getChar` and `getCCharArray` leak one 255-character copy per call, and `getCLogical` leaks one `logical(c_bool)` copy per call. The other scalar getters do not leak.
 
 ### 3.3 MPI / multi-instance usage
 
@@ -1183,6 +1181,7 @@ integer(c_int) function interface_app(objPtr) bind(c)
     nullify(forces)
 
     call MPI_FINALIZE(ierror)
+    interface_app = 0
 
 endfunction interface_app
 ```
@@ -1391,6 +1390,7 @@ The following diagram illustrates the complete execution sequence for Model B. A
 call PyObj%get('tags', tags, readonly=.true.)
 tags = tags + 100
 call PyObj%set('tags', tags)
+deallocate(tags)
 #else
 ! gfortran/ifort/ifx/flang: direct read/write access
 call PyObj%get('tags', tags)
