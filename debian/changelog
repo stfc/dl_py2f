@@ -16,7 +16,7 @@ dl-py2f (1.4.2-0) noble; urgency=medium
     fileutils.prependDir()
   * Made modutils.isLinked() warn when a library cannot be queried
 
- -- You Lu <you.lu@stfc.ac.uk>  Fri, 04 Dec 2026 18:48:22 +0000
+ -- You Lu <you.lu@stfc.ac.uk>  Sat, 05 Dec 2026 16:30:42 +0000
 
 dl-py2f (1.4.1-0) noble; urgency=medium
 

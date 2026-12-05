@@ -46,7 +46,7 @@ The Python-to-Fortran interoperability has been comprehensively tested using GNU
 | OR clang++/flang              | 22           |      |
 | OR nvc++/nvfortran            | 26.1         |      |
 | cmake                         | 3.16         |      |
-| python3-dev                   | 3.8          |      |
+| python3-dev                   | 3.9          |      |
 | python3-numpy                 | 1.21.5       |      |
 
 :bulb: The above package names are based on Ubuntu Linux. They may vary on other
