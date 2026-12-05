@@ -1,4 +1,4 @@
-# DL_PY2F — Reference Manual (v1.4.1)
+# DL_PY2F — Reference Manual (v1.4.2)
 
 *20 July 2026*
 

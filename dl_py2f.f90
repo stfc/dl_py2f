@@ -794,6 +794,7 @@ module DL_PY2F
         class(dictType) , intent(in) :: metaObj
         character(len=*), intent(in) :: key
         class(*)        , pointer    :: val
+        class(*)        , pointer    :: inner
         if(associated(metaObj%key)) then
             if(metaObj%key.eq.key) then
                 allocate(val, source=metaObj%scalar)
@@ -811,7 +812,9 @@ module DL_PY2F
                     print *
                     call exit(999)
                 else
-                    allocate(val, source=returnScalar(metaObj%next, key))
+                    inner => returnScalar(metaObj%next, key)
+                    allocate(val, source=inner)
+                    deallocate(inner)
                 endif
             endif
         else
@@ -1260,8 +1263,10 @@ module DL_PY2F
         character(len=*), intent(in)  :: key
         integer(kind=4) , intent(out) :: val
         type(dictType)  , pointer     :: metaObjPtr
+        class(*)        , pointer     :: scalar
         allocate(metaObjPtr, source=metaObj)
-        selecttype(tmp=>metaObjPtr%returnScalar(key))
+        scalar => metaObjPtr%returnScalar(key)
+        selecttype(tmp=>scalar)
             type is(integer(kind=4))
                 val = tmp
             type is(integer(kind=8))
@@ -1271,6 +1276,7 @@ module DL_PY2F
             type is(logical(c_bool))
                 val = merge(1, 0, tmp)
         endselect
+        deallocate(scalar)
         deallocate(metaObjPtr)
     endsubroutine getInt
     subroutine getIntCLong(metaObj, key, val)
@@ -1278,13 +1284,16 @@ module DL_PY2F
         character(len=*), intent(in)  :: key
         integer(kind=8) , intent(out) :: val
         type(dictType)  , pointer     :: metaObjPtr
+        class(*)        , pointer     :: scalar
         allocate(metaObjPtr, source=metaObj)
-        selecttype(tmp=>metaObjPtr%returnScalar(key))
+        scalar => metaObjPtr%returnScalar(key)
+        selecttype(tmp=>scalar)
             type is(integer(kind=4))
                 val = tmp
             type is(integer(kind=8))
                 val = tmp
         endselect
+        deallocate(scalar)
         deallocate(metaObjPtr)
     endsubroutine getIntCLong
     subroutine getReal(metaObj, key, val)
@@ -1292,13 +1301,16 @@ module DL_PY2F
         character(len=*), intent(in)  :: key
         real(kind=4)    , intent(out) :: val
         type(dictType)  , pointer     :: metaObjPtr
+        class(*)        , pointer     :: scalar
         allocate(metaObjPtr, source=metaObj)
-        selecttype(tmp=>metaObjPtr%returnScalar(key))
+        scalar => metaObjPtr%returnScalar(key)
+        selecttype(tmp=>scalar)
             type is(real(kind=4))
                 val = tmp
             type is(real(kind=8))
                 val = real(tmp, kind=4)
         endselect
+        deallocate(scalar)
         deallocate(metaObjPtr)
     endsubroutine getReal
     subroutine getDouble(metaObj, key, val)
@@ -1306,13 +1318,16 @@ module DL_PY2F
         character(len=*), intent(in)  :: key
         real(kind=8)    , intent(out) :: val
         type(dictType)  , pointer     :: metaObjPtr
+        class(*)        , pointer     :: scalar
         allocate(metaObjPtr, source=metaObj)
-        selecttype(tmp=>metaObjPtr%returnScalar(key))
+        scalar => metaObjPtr%returnScalar(key)
+        selecttype(tmp=>scalar)
             type is(real(kind=4))
                 val = real(tmp, kind=8)
             type is(real(kind=8))
                 val = tmp
         endselect
+        deallocate(scalar)
         deallocate(metaObjPtr)
     endsubroutine getDouble
     subroutine getOneDimInt(metaObj, key, array, readonly)
@@ -1454,10 +1469,12 @@ module DL_PY2F
         endtype charType
         type(charType)  , pointer              :: charbuff
         type(dictType)  , pointer     :: metaObjPtr
+        class(*)        , pointer     :: scalar
         allocate(metaObjPtr, source=metaObj)
-        charbuff => metaObjPtr%returnScalar(key)
+        scalar => metaObjPtr%returnScalar(key)
+        charbuff => scalar
         val => charbuff%char
-        selecttype(gnu=>metaObjPtr%returnScalar(key))
+        selecttype(gnu=>scalar)
             type is(character(*))
                 if(trim(gnu).ne."") then
                     val => gnu
@@ -1479,11 +1496,14 @@ module DL_PY2F
         character(len=*), intent(in)  :: key
         logical         , intent(out) :: val
         type(dictType)  , pointer     :: metaObjPtr
+        class(*)        , pointer     :: scalar
         allocate(metaObjPtr, source=metaObj)
-        selecttype(tmp=>metaObjPtr%returnScalar(key))
+        scalar => metaObjPtr%returnScalar(key)
+        selecttype(tmp=>scalar)
             type is(logical(c_bool))
                 val = merge(.true., .false., tmp)
         endselect
+        deallocate(scalar)
         deallocate(metaObjPtr)
     endsubroutine getLogical
     subroutine getCLogical(metaObj, key, val)

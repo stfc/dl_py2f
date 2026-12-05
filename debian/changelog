@@ -1,3 +1,15 @@
+dl-py2f (1.4.2-0) noble; urgency=medium
+
+  * Made py2f() raise an error when an object has _fields but no _mega
+    array instead of passing a zero width to Fortran
+  * Fixed a memory leak of scalar copies in the Fortran getters
+  * Fixed iterutils.getFlattened() and iterutils.getFlattenedIter()
+  * Added keep_extension to fileutils.archiveFile() and added
+    fileutils.prependDir()
+  * Made modutils.isLinked() warn when a library cannot be queried
+
+ -- You Lu <you.lu@stfc.ac.uk>  Fri, 04 Dec 2026 18:48:22 +0000
+
 dl-py2f (1.4.1-0) noble; urgency=medium
 
   * Fixed a segmentation fault in the Fortran-to-Python symbol lookup on
