@@ -403,7 +403,7 @@ _kwargs = {
           }
 ```
 
-`py2f()` wraps a Python function (`def` or `lambda`) as a C function pointer via `ctypes.CFUNCTYPE`. Other callables, such as bound methods, instances with `__call__`, and `functools.partial` objects, are skipped. The C function takes one pointer argument, so the Python function must accept one positional argument: declare it as `def callback(*args)`, as in the examples below. If the function has no parameters, calling it raises a `TypeError` inside the callback and Fortran receives an undefined value. The return type defaults to `c_long` (`INTEGER(8)`); if the function has type hints, `py2f()` inspects them to select the appropriate return type (e.g., `float` maps to `c_double`).
+`py2f()` wraps a Python function (`def` or `lambda`) as a C function pointer via `ctypes.CFUNCTYPE`. Other callables, such as bound methods, `functools.partial` objects, and instances with `__call__` but without `_kwargs`, are skipped. A `ctypes.Structure` instance with `_kwargs` is converted as a [nested object](#nested-objects) even if it has `__call__`. The C function has one pointer parameter, which the Fortran interface below omits, so the Python function receives one positional argument with an undefined value: declare it as `def callback(*args)`. The return type is `c_long` (`INTEGER(8)`), or `c_double` if the function has a `-> float` hint. Fortran receives an undefined value if the function has no parameters, or if ctypes cannot convert the returned object to the return type, e.g., `None` from a function without `return` or with a `-> None` hint, or a `float` without a `-> float` hint. In both cases ctypes prints the error to stderr.
 
 #### Accessing the owning object
 
@@ -460,7 +460,7 @@ In safe mode (`readonly=.true.`), the Fortran copy is isolated from the callback
 
 #### Lifetime and error handling
 
-- Keep the Python callable and its owning object alive for as long as the Fortran side may invoke the callback. `py2f()` does not extend lifetimes.
+- Keep the Python function and its owning object alive for as long as the Fortran side may invoke the callback. `py2f()` does not extend lifetimes.
 - If a Python exception is raised inside the callback, catch it within the callback itself. An uncaught exception cannot propagate back through Fortran: ctypes prints it to stderr and Fortran receives an undefined return value.
 
 ### 1.4 Advanced class features
@@ -1081,7 +1081,7 @@ Key behaviours:
 
 **Python-to-Fortran errors**
 
-- *Fortran side:* Requesting a key that does not exist terminates the process for scalar getters and callback getters (Fortran has no exception mechanism). The callback getter also terminates the process when the value of the key is not a function. Nested‑object getters (`getPyPtr`) and query routines (`enquireShape`, `enquireType`) print a warning but do not terminate. This inconsistent behaviour will be improved in a future version.
+- *Fortran side:* Passing a key that does not exist terminates the process with an error message for the scalar getters and the callback getter (Fortran has no exception mechanism), but crashes it without a message for the array getters, `getPyPtr`, every setter, `enquireShape`, and `enquireType`. The callback getter also terminates the process when the value of the key is not a function. This inconsistent behaviour will be improved in a future version.
 - *Python side:* `py2f()` skips an entry of an unsupported type in `_kwargs` and reports it on stdout only with `debug > 2` (not for nested objects).
 
 **Fortran-to-Python errors**

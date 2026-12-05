@@ -199,11 +199,14 @@ def py2f(obj, debug=0, byref=False):
     for key, default_val in _kwargs:
         if key.startswith('_'):
             continue
+        oftype = ''
         try:
-            selectcases[__getType(getattr(obj, key))]
+            foo    = getattr(obj, key)
+            oftype = f' of {type(foo)}'
+            selectcases[__getType(foo)]
         except (KeyError, TypeError):
             if debug > 2:
-                print(f' >>> DL_PY2F WARNING: Entry "{key}" of {type(getattr(obj, key))} is skipped as its type is not supported.')
+                print(f' >>> DL_PY2F WARNING: Entry "{key}"{oftype} is skipped as its type is not supported.')
             continue
         try:
             isRec = getattr(obj, key).dtype.name.startswith('record')
