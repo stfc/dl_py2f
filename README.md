@@ -25,13 +25,13 @@ You Lu and Thomas W. Keal, "DL_PY2F: A library for Python-Fortran interoperabili
 
 ## Documentation
 
-A comprehensive [Reference Manual](REFERENCE_MANUAL.md) is available, covering installation, usage, supported data types, MPI patterns, and the full API.
+A comprehensive [Reference Manual](REFERENCE_MANUAL.md) is available, covering installation, usage, supported data types, MPI patterns, and the API.
 
 ## Project status
 
-The Python-to-Fortran interoperability has been comprehensively tested using GNU, Intel, and Flang/Clang++ compilers. It also works with NVIDIA HPC compilers although currently arrays must be retrieved and altered in the "safe mode" (`readonly=.true.`) due to a bug in nvfortran.
+The Python-to-Fortran interoperability of version 1.4.2 has been tested with gfortran 13.3.0, Flang 22.1.8, and ifx 2026.2.1, and that of a release candidate of 1.4.2 with nvfortran 26.11. When the calling Fortran code is compiled with nvfortran 26.1 at `-O2` or `-O3`, or with 26.11 at `-O2`, a field of a NumPy structured array must be retrieved and altered in the "safe mode" (`readonly=.true.`) due to a compiler bug.
 
-:warning: **Warning:** However, the method for Fortran-to-Python interoperability is still undergoing testing and validation. It currently supports the GNU compiler **gfortran**, the Intel compiler **ifx**, the LLVM compiler **Flang**, and the NVIDIA HPC compiler **nvfortran**.
+:warning: **Warning:** The Fortran-to-Python interoperability is still in beta. It has been tested with the GNU compiler **gfortran** 13.3.0 and 15.2.0, the Intel compiler **ifx** 2026.2.1, the LLVM compiler **Flang** 22.1.8, and the NVIDIA HPC compiler **nvfortran** 26.11 (see [section 3.2 of the Reference Manual](REFERENCE_MANUAL.md#fortran-to-python-tests)). Version 1.4.2 reads wrong values without an error for many declarations with all four compilers. Check the Fortran-to-Python reads of your application with each compiler (see [section 2.5](REFERENCE_MANUAL.md#25-verifying-fortran-to-python-reads)).
 
 # Getting started
 
@@ -76,19 +76,19 @@ Apart from the source code on the [github repository](https://github.com/stfc/dl
 
 Alternatively, `DL_PY2F` can be installed via [PyPI](https://pypi.org/project/dl-py2f) (the `pip` command):
 
-`export FC=gfortran; export CXX=g++`
+`$ export FC=gfortran; export CXX=g++`
 
 if you use GNU compilers, or using Intel ones
 
-`export FC=ifx; export CXX=icpx`
+`$ export FC=ifx; export CXX=icpx`
 
 or Flang/Clang++
 
-`export FC=flang-22; export CXX=clang++-22`
+`$ export FC=flang-22; export CXX=clang++-22`
 
 or NVIDIA HPC compilers
 
-`export FC=nvfortran; export CXX=nvc++`
+`$ export FC=nvfortran; export CXX=nvc++`
 
 `$ python3 -m venv .venv`
 
@@ -96,7 +96,11 @@ or NVIDIA HPC compilers
 
 `$ pip install --upgrade pip`
 
+`$ pip cache remove dl_py2f || true`
+
 `$ pip install dl_py2f`
+
+:warning: `pip` compiles `DL_PY2F` with the compilers that `FC` and `CXX` name at install time, and the library and module file that it builds work only with these compilers. `pip` caches the wheel that it builds in a directory that does not depend on the compiler. Use one virtual environment per compiler, remove the cached wheel as above before installing with another compiler, and check that `pip` reports `Successfully installed dl_py2f-` with the version that you expect. `|| true` ignores the exit status 1 of `pip cache remove` when the cache of `pip` is disabled.
 
 The use of system installed `DL_PY2F` is also demonstrated in the [example](https://github.com/stfc/dl_py2f-example) package.
 

@@ -153,7 +153,7 @@ span.linenos.special { color: #000000; background-color: #ffffc0; padding-left: 
 </head>
 <body>
 <h1 id="dl_py2f-reference-manual-v142">DL_PY2F — Reference Manual (v1.4.2)</h1>
-<p><em>20 July 2026</em></p>
+<p><em>11 December 2026</em></p>
 <div class="toc"><h2>Contents</h2>
 <div class="toc">
 <ul>
@@ -221,6 +221,7 @@ span.linenos.special { color: #000000; background-color: #ffffc0; padding-left: 
 <li><a href="#supported-fortran-attributes">Supported Fortran attributes</a></li>
 <li><a href="#linked-lists">Linked lists</a></li>
 <li><a href="#arrays-contiguity-and-strides">Arrays, contiguity, and strides</a></li>
+<li><a href="#reads-and-writes">Reads and writes</a></li>
 <li><a href="#memory-ownership">Memory ownership</a></li>
 </ul>
 </li>
@@ -231,11 +232,16 @@ span.linenos.special { color: #000000; background-color: #ffffc0; padding-left: 
 <li><a href="#dl_dt-derivedtype-proxy">DL_DT — derived‑type proxy</a></li>
 </ul>
 </li>
+<li><a href="#25-verifying-fortran-to-python-reads">2.5 Verifying Fortran-to-Python reads</a></li>
 </ul>
 </li>
 <li><a href="#part-3-shared-reference">Part 3 — Shared reference</a><ul>
 <li><a href="#31-error-handling-and-diagnostics">3.1 Error handling and diagnostics</a></li>
-<li><a href="#32-compatibility-and-limitations">3.2 Compatibility and limitations</a></li>
+<li><a href="#32-compatibility-and-limitations">3.2 Compatibility and limitations</a><ul>
+<li><a href="#fortran-to-python-tests">Fortran-to-Python tests</a></li>
+<li><a href="#toolchain-notes">Toolchain notes</a></li>
+</ul>
+</li>
 <li><a href="#33-mpi-multi-instance-usage">3.3 MPI / multi-instance usage</a><ul>
 <li><a href="#model-a-one-python-interpreter-per-mpi-rank">Model A — one Python interpreter per MPI rank</a></li>
 <li><a href="#model-b-single-python-interpreter-with-mpi-distribution">Model B — single Python interpreter with MPI distribution</a></li>
@@ -256,6 +262,16 @@ span.linenos.special { color: #000000; background-color: #ffffc0; padding-left: 
 <li><a href="#colours-ansi-terminal-colour-constants">colours — ANSI terminal colour constants</a></li>
 </ul>
 </li>
+<li><a href="#36-calling-python-from-inside-an-existing-fortran-library">3.6 Calling Python from inside an existing Fortran library</a><ul>
+<li><a href="#layout-of-the-libraries">Layout of the libraries</a></li>
+<li><a href="#rules-for-a-correct-binding">Rules for a correct binding</a></li>
+<li><a href="#checking-the-binding">Checking the binding</a></li>
+<li><a href="#declarations-of-the-hook">Declarations of the hook</a></li>
+<li><a href="#where-to-call-the-hook">Where to call the hook</a></li>
+<li><a href="#data-passed-through-the-hook">Data passed through the hook</a></li>
+<li><a href="#changes-to-the-existing-code">Changes to the existing code</a></li>
+</ul>
+</li>
 </ul>
 </li>
 </ul>
@@ -272,7 +288,7 @@ span.linenos.special { color: #000000; background-color: #ffffc0; padding-left: 
 <p>DL_PY2F is open source and released under the <a href="https://www.gnu.org/licenses/lgpl-3.0.en.html">GNU Lesser General Public License v3.0</a> (LGPLv3).</p>
 <h3 id="getting-dl_py2f">Getting DL_PY2F</h3>
 <p>DL_PY2F can be obtained in three ways. In all cases the result is a shared library <code>libdl_py2f.so</code> and a Fortran module file <code>dl_py2f.mod</code> that your application links against at buildtime, plus a Python package <code>dl_py2f</code> that you import at runtime.</p>
-<p>Both the Python-to-Fortran and Fortran-to-Python paths work with all listed compilers (gfortran, ifx, Flang, nvfortran). See <a href="#32-compatibility-and-limitations">section 3.2</a> for the full compiler compatibility matrix and minimum version requirements.</p>
+<p>Both the Python-to-Fortran and Fortran-to-Python paths work with gfortran, ifx, Flang, and nvfortran. See <a href="#32-compatibility-and-limitations">section 3.2</a> for the compiler versions tested and the minimum version requirements.</p>
 <h4 id="method-1-from-source-recommended">Method 1: from source (recommended)</h4>
 <p>Clone the DL_PY2F repository into your application's source tree and build it together with your code using CMake. This is the most flexible approach because it compiles DL_PY2F with the same compiler and compiler options as your application. Since DL_PY2F is licensed under LGPLv3, application developers are free to redistribute it alongside their own projects.</p>
 <p><strong>Project structure.</strong> A recommended layout for a DL_PY2F-based project is:</p>
@@ -319,7 +335,7 @@ $<span class="w"> </span><span class="nb">export</span><span class="w"> </span><
 <span class="c1"># OR Intel</span>
 $<span class="w"> </span><span class="nb">export</span><span class="w"> </span><span class="nv">FC</span><span class="o">=</span>ifx<span class="p">;</span><span class="w"> </span><span class="nb">export</span><span class="w"> </span><span class="nv">CXX</span><span class="o">=</span>icpx
 <span class="c1"># OR Flang/Clang++</span>
-$<span class="w"> </span><span class="nb">export</span><span class="w"> </span><span class="nv">FC</span><span class="o">=</span>flang<span class="p">;</span><span class="w"> </span><span class="nb">export</span><span class="w"> </span><span class="nv">CXX</span><span class="o">=</span>clang++
+$<span class="w"> </span><span class="nb">export</span><span class="w"> </span><span class="nv">FC</span><span class="o">=</span>flang-22<span class="p">;</span><span class="w"> </span><span class="nb">export</span><span class="w"> </span><span class="nv">CXX</span><span class="o">=</span>clang++-22
 <span class="c1"># OR NVIDIA HPC</span>
 $<span class="w"> </span><span class="nb">export</span><span class="w"> </span><span class="nv">FC</span><span class="o">=</span>nvfortran<span class="p">;</span><span class="w"> </span><span class="nb">export</span><span class="w"> </span><span class="nv">CXX</span><span class="o">=</span>nvc++
 </code></pre></div>
@@ -332,6 +348,25 @@ $<span class="w"> </span>cmake<span class="w"> </span>-S<span class="w"> </span>
 $<span class="w"> </span>cmake<span class="w"> </span>--build<span class="w"> </span>build
 </code></pre></div>
 
+<p>Use a separate copy of <code>my_app</code>, with its own clone of DL_PY2F, for each compiler, as CMake keeps the compilers of the first <code>cmake</code> run in the build directory and DL_PY2F writes <code>libdl_py2f.so</code> and <code>dl_py2f.mod</code> into the directory of its clone.</p>
+<p>Do not make the build depend on <code>FC</code> and <code>CC</code> naming MPI wrappers, as environment modules may set them to the plain compilers. Find MPI with <code>find_package(MPI)</code> and pass the compilers and MPI wrappers that CMake found to every subproject explicitly, e.g., <code>-DMPI_Fortran_COMPILER:STRING=${MPI_Fortran_COMPILER}</code>.</p>
+<p><code>ExternalProject_Add</code> splits a list argument at its semicolons, and the subproject then receives only the first item (e.g., LAPACK without its BLAS), and CMake prints a warning instead of an error. Join the list with another separator and give that separator to <code>LIST_SEPARATOR</code>:</p>
+<div class="highlight"><pre><span></span><code><span class="nb">string</span><span class="p">(</span><span class="s">REPLACE</span><span class="w"> </span><span class="s2">&quot;;&quot;</span><span class="w"> </span><span class="s2">&quot;|&quot;</span><span class="w"> </span><span class="s">MY_LAPACK_LIBRARIES</span><span class="w"> </span><span class="s2">&quot;${LAPACK_LIBRARIES}&quot;</span><span class="p">)</span>
+
+<span class="nb">ExternalProject_Add</span><span class="p">(</span><span class="s">my_code</span>
+<span class="w">                    </span><span class="s">...</span>
+<span class="w">                    </span><span class="s">LIST_SEPARATOR</span><span class="w"> </span><span class="s">|</span>
+<span class="w">                    </span><span class="s">CMAKE_ARGS</span><span class="w">     </span><span class="s">-DLAPACK_LIBRARIES:STRING=</span><span class="o">${</span><span class="nv">MY_LAPACK_LIBRARIES</span><span class="o">}</span><span class="p">)</span>
+</code></pre></div>
+
+<p>A missing dependency between targets makes only a parallel build fail. Build a target that uses the module files of another target after that target, and a source file that uses a module after the source file that defines it:</p>
+<div class="highlight"><pre><span></span><code><span class="nb">add_dependencies</span><span class="p">(</span><span class="s">my_app</span><span class="w"> </span><span class="s">my_code</span><span class="p">)</span>
+
+<span class="nb">set_source_files_properties</span><span class="p">(</span><span class="s">interface.f90</span><span class="w"> </span><span class="s">PROPERTIES</span>
+<span class="w">                            </span><span class="s">OBJECT_DEPENDS</span><span class="w"> </span><span class="o">${</span><span class="nv">CMAKE_Fortran_MODULE_DIRECTORY</span><span class="o">}</span><span class="s">/my_module.mod</span><span class="p">)</span>
+</code></pre></div>
+
+<p>See <a href="#toolchain-notes">Toolchain notes</a> for MPI wrappers, OpenMP, and Intel MPI with CMake.</p>
 <p>There are two recommended approaches for organising the CMake build.</p>
 <p><strong>Option A</strong> (recommended for large Fortran codebases): compile your existing Fortran code as one or more static libraries (<code>.a</code> archives) with <code>-fPIC</code> (required because they will be linked into a shared library), then compile only the thin interface layer (<code>interface.f90</code>) as a shared library (<code>.so</code>) and link the static archives into it. This keeps the build modular and avoids recompiling your entire codebase when only the interface changes:</p>
 <div class="highlight"><pre><span></span><code><span class="nb">cmake_minimum_required</span><span class="p">(</span><span class="s">VERSION</span><span class="w"> </span><span class="s">3.16</span><span class="p">)</span>
@@ -357,6 +392,7 @@ $<span class="w"> </span>cmake<span class="w"> </span>--build<span class="w"> </
 <span class="nb">target_link_libraries</span><span class="p">(</span><span class="s">my_app</span><span class="w"> </span><span class="s">PRIVATE</span><span class="w"> </span><span class="s">dl_py2f</span><span class="p">)</span>
 </code></pre></div>
 
+<p><code>--whole-archive</code> keeps every object of the archive in the <code>.so</code>, including those that nothing in the <code>.so</code> calls. When the <code>bind(c)</code> entry points are linked from a static archive, Python cannot find them if <code>--whole-archive</code> is left out or if <code>-Wl,--exclude-libs,ALL</code> is added, as the latter removes every symbol of an archive from the dynamic symbol table.</p>
 <p><strong>Option B</strong> (simpler, suitable for smaller projects): compile all Fortran source files into a single shared library:</p>
 <div class="highlight"><pre><span></span><code><span class="nb">cmake_minimum_required</span><span class="p">(</span><span class="s">VERSION</span><span class="w"> </span><span class="s">3.16</span><span class="p">)</span>
 <span class="nb">project</span><span class="p">(</span><span class="s">My_Code</span><span class="w"> </span><span class="s">LANGUAGES</span><span class="w"> </span><span class="s">Fortran</span><span class="p">)</span>
@@ -376,14 +412,22 @@ $<span class="w"> </span>cmake<span class="w"> </span>--build<span class="w"> </
 <span class="nb">target_link_libraries</span><span class="p">(</span><span class="s">my_app</span><span class="w"> </span><span class="s">PRIVATE</span><span class="w"> </span><span class="s">dl_py2f</span><span class="p">)</span>
 </code></pre></div>
 
-<p><strong>Option C</strong> (when the existing Fortran code is only available as a shared library): if the existing codebase provides a <code>.so</code> rather than static archives, circular dependencies can arise when the interface layer and the existing library depend on each other's symbols (e.g., the interface calls into the existing <code>.so</code>, which in turn calls back into the interface's callback routines). One workaround is to compile the interface layer as a static library, embed it into a thin wrapper <code>.so</code> via <code>--whole-archive</code>, and link that wrapper against the existing <code>.so</code>. However, symbol overriding between the two shared libraries is not guaranteed by the linker. The preferred solutions are either to obtain static archives from the existing codebase, or to build everything as a single project.</p>
-<p>For complex projects, it is recommended to use a linker version script (e.g., <code>export.map</code>) to control which symbols are exported from the <code>.so</code> and prevent name clashes between libraries.</p>
+<p><strong>Option C</strong> (when the existing Fortran code is only available as a shared library): if the existing codebase provides a <code>.so</code> rather than static archives, circular dependencies can arise when the interface layer and the existing library depend on each other's symbols (e.g., the interface calls into the existing <code>.so</code>, which in turn calls back into the interface's callback routines). One workaround is to compile the interface layer as a static library, embed it into a thin wrapper <code>.so</code> via <code>--whole-archive</code>, and link that wrapper against the existing <code>.so</code>. However, symbol overriding between the two shared libraries is not guaranteed by the linker. The preferred solutions are either to obtain static archives from the existing codebase, or to build everything as a single project. <a href="#36-calling-python-from-inside-an-existing-fortran-library">Section 3.6</a> describes a layout of three libraries for this case, the conditions under which the override works, and how to check it on every build.</p>
+<p>For complex projects, it is recommended to use a linker version script (e.g., <code>export.map</code>) to control which symbols are exported from the <code>.so</code> and prevent name clashes between libraries. When a version script on the interface layer exports only its entry points, it also hides a routine that the existing <code>.so</code> calls back into, and in the layout of <a href="#36-calling-python-from-inside-an-existing-fortran-library">section 3.6</a> the existing <code>.so</code> then runs the placeholder of that routine without an error.</p>
 <h4 id="method-2-pypi-recommended">Method 2: PyPI (recommended)</h4>
 <p>Install into a Python virtual environment. This is the simplest approach, requiring only internet access and <code>pip</code>:</p>
 <div class="highlight"><pre><span></span><code>$<span class="w"> </span>python3<span class="w"> </span>-m<span class="w"> </span>venv<span class="w"> </span>.venv<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="nb">source</span><span class="w"> </span>.venv/bin/activate
 $<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </span>dl_py2f
 </code></pre></div>
 
+<p><code>pip install</code> compiles <code>libdl_py2f.so</code> and <code>dl_py2f.mod</code> from the source distribution with the compilers that <code>FC</code> and <code>CXX</code> name at install time (see <a href="#method-1-from-source-recommended">Method 1</a>), and both files work only with these compilers. <code>pip</code> caches the wheel that it builds in a directory that does not depend on the compiler. Use one virtual environment per compiler, remove the cached wheel before installing with another compiler, and check that <code>pip</code> reports <code>Successfully installed dl_py2f-</code> with the version that you expect:</p>
+<div class="highlight"><pre><span></span><code>$<span class="w"> </span><span class="nb">export</span><span class="w"> </span><span class="nv">FC</span><span class="o">=</span>ifx<span class="p">;</span><span class="w"> </span><span class="nb">export</span><span class="w"> </span><span class="nv">CXX</span><span class="o">=</span>icpx
+$<span class="w"> </span>python3<span class="w"> </span>-m<span class="w"> </span>venv<span class="w"> </span>.venv_ifx<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="nb">source</span><span class="w"> </span>.venv_ifx/bin/activate
+$<span class="w"> </span>pip<span class="w"> </span>cache<span class="w"> </span>remove<span class="w"> </span>dl_py2f<span class="w"> </span><span class="o">||</span><span class="w"> </span><span class="nb">true</span>
+$<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </span>dl_py2f
+</code></pre></div>
+
+<p><code>|| true</code> ignores the exit status 1 of <code>pip cache remove</code> when the cache of <code>pip</code> is disabled.</p>
 <p>With DL_PY2F installed via pip, CMake finds the library and module file under the virtual environment's <code>site-packages/dl_py2f/</code> directory. No <code>FROM_SOURCE</code> flag is needed.</p>
 <h4 id="method-3-debian-ppa">Method 3: Debian PPA</h4>
 <p>gfortran only, because Debian PPA builds with free toolchains and the precompiled <code>.mod</code> file shipped is in gfortran format:</p>
@@ -428,11 +472,14 @@ $<span class="w"> </span>python3<span class="w"> </span>user_script.py
 <div class="highlight"><pre><span></span><code><span class="n">libapp</span> <span class="o">=</span> <span class="n">ctypes</span><span class="o">.</span><span class="n">CDLL</span><span class="p">(</span><span class="s1">&#39;/path/to/libexample.so&#39;</span><span class="p">)</span>
 <span class="n">handle</span> <span class="o">=</span> <span class="n">dl_py2f</span><span class="o">.</span><span class="n">py2f</span><span class="p">(</span><span class="n">app</span><span class="p">)</span>
 <span class="n">ierror</span> <span class="o">=</span> <span class="n">libapp</span><span class="o">.</span><span class="n">interface_example</span><span class="p">(</span><span class="n">handle</span><span class="p">)</span>
+<span class="k">if</span> <span class="n">ierror</span> <span class="o">!=</span> <span class="mi">0</span><span class="p">:</span>
+    <span class="k">raise</span> <span class="ne">RuntimeError</span><span class="p">(</span><span class="sa">f</span><span class="s1">&#39;interface_example returned </span><span class="si">{</span><span class="n">ierror</span><span class="si">}</span><span class="s1">&#39;</span><span class="p">)</span>
 
 <span class="c1"># results are now available in app.energy, app.coords, etc.</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">app</span><span class="o">.</span><span class="n">energy</span><span class="p">)</span>
 </code></pre></div>
 
+<p>Test the value that every Fortran entry point returns and raise an exception on a failure, as the Python process otherwise exits with status 0 after a failed run, under <code>mpirun</code> as well.</p>
 <p><strong>Fortran side</strong>: receive the handle as <code>type(PyType), intent(in)</code>, convert it to a <code>dictType</code> with <code>ptr2dict</code>, and use <code>get</code>/<code>set</code> to access entries by name:</p>
 <div class="highlight"><pre><span></span><code><span class="kt">integer</span><span class="p">(</span><span class="kt">c_int</span><span class="p">)</span><span class="w"> </span><span class="k">function </span><span class="n">interface_example</span><span class="p">(</span><span class="n">objPtr</span><span class="p">)</span><span class="w"> </span><span class="k">bind</span><span class="p">(</span><span class="n">c</span><span class="p">)</span>
 
@@ -466,7 +513,22 @@ $<span class="w"> </span>python3<span class="w"> </span>user_script.py
 <span class="k">endfunction </span><span class="n">interface_example</span>
 </code></pre></div>
 
-<p>After the Fortran function returns, the Python side sees the updated values in <code>app.energy</code> and <code>app.coords</code> because the arrays were aliased (zero-copy). On the Fortran side, clean up with <code>finalise</code> + <code>deallocate</code> on the dictionary and <code>nullify</code> on the pointers. On the Python side, normal garbage collection applies.</p>
+<p>After the Fortran function returns, <code>app.energy</code> and <code>app.coords</code> hold the updated values because the arrays were aliased (zero-copy). On the Fortran side, clean up with <code>finalise</code> + <code>deallocate</code> on the dictionary and <code>nullify</code> on the pointers. On the Python side, normal garbage collection applies.</p>
+<p>Before Fortran writes into a Python array, check the shape and the type of the array with <code>enquireShape</code> and <code>enquireType</code>. An array of the wrong shape lets Fortran write beyond its end, and the array getters do not check the stored type, e.g., a <code>real(8)</code> getter on an <code>int64</code> array returns a null pointer in lazy mode and crashes in safe mode:</p>
+<div class="highlight"><pre><span></span><code><span class="kt">integer</span><span class="w">           </span><span class="kd">::</span><span class="w"> </span><span class="n">shp</span><span class="p">(</span><span class="mi">2</span><span class="p">)</span>
+<span class="kt">character</span><span class="p">(</span><span class="nb">len</span><span class="o">=</span><span class="mi">16</span><span class="p">)</span><span class="w"> </span><span class="kd">::</span><span class="w"> </span><span class="n">dtype</span>
+
+<span class="c">! coords has the shape (natoms,3) in NumPy, i.e. coords(3,natoms) in Fortran</span>
+<span class="n">shp</span><span class="w">   </span><span class="o">=</span><span class="w"> </span><span class="n">PyObj</span><span class="p">%</span><span class="n">enquireShape</span><span class="p">(</span><span class="s1">&#39;coords&#39;</span><span class="p">)</span>
+<span class="n">dtype</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">PyObj</span><span class="p">%</span><span class="n">enquireType</span><span class="p">(</span><span class="s1">&#39;coords&#39;</span><span class="p">)</span>
+<span class="k">if</span><span class="p">(</span><span class="n">shp</span><span class="p">(</span><span class="mi">1</span><span class="p">)</span><span class="w"> </span><span class="o">/=</span><span class="w"> </span><span class="mi">3</span><span class="w"> </span><span class="p">.</span><span class="nb">or</span><span class="p">.</span><span class="w"> </span><span class="n">shp</span><span class="p">(</span><span class="mi">2</span><span class="p">)</span><span class="w"> </span><span class="o">/=</span><span class="w"> </span><span class="n">natoms</span><span class="w"> </span><span class="p">.</span><span class="nb">or</span><span class="p">.</span><span class="w"> </span><span class="nb">trim</span><span class="p">(</span><span class="n">dtype</span><span class="p">)</span><span class="w"> </span><span class="o">/=</span><span class="w"> </span><span class="s1">&#39;double&#39;</span><span class="p">)</span><span class="w"> </span><span class="k">then</span>
+<span class="k">    call </span><span class="n">PyObj</span><span class="p">%</span><span class="n">finalise</span><span class="p">()</span>
+<span class="w">    </span><span class="k">deallocate</span><span class="p">(</span><span class="n">PyObj</span><span class="p">)</span>
+<span class="w">    </span><span class="n">interface_example</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">1</span>
+<span class="w">    </span><span class="k">return</span>
+<span class="k">endif</span>
+</code></pre></div>
+
 <h4 id="accessing-python-data-from-existing-fortran-code">Accessing Python data from existing Fortran code</h4>
 <p>In practice, it is common to place the interface function inside a Fortran module and make <code>PyObj</code> a public module-level variable:</p>
 <div class="highlight"><pre><span></span><code><span class="k">module </span><span class="n">ExampleModule</span>
@@ -513,6 +575,7 @@ $<span class="w"> </span>python3<span class="w"> </span>user_script.py
 </code></pre></div>
 
 <p>This keeps DL_PY2F-specific code (<code>%get</code>, <code>%set</code>) confined to the helper routines. The original codebase has no dependency on DL_PY2F, can be compiled and tested independently, and remains unchanged if the interoperability layer is ever replaced.</p>
+<p>Python receives the values in the units of the existing code. Convert them in the Python code that needs other units.</p>
 <h3 id="12-workflow">1.2 Workflow</h3>
 <p>The Python side is the same regardless of which access mode is used on the Fortran side:</p>
 <div class="highlight"><pre><span></span><code><span class="k">class</span> <span class="nc">App</span><span class="p">(</span><span class="n">ctypes</span><span class="o">.</span><span class="n">Structure</span><span class="p">):</span>
@@ -597,7 +660,7 @@ $<span class="w"> </span>python3<span class="w"> </span>user_script.py
 <span class="k">endfunction </span><span class="n">interface_app</span>
 </code></pre></div>
 
-<p><code>readonly=.true.</code> forces a copy from Python. Changes reach Python only if you call <code>%set</code> afterwards. This mode is safer against accidental corruption, at the cost of the extra copy.</p>
+<p><code>readonly=.true.</code> forces a copy from Python. Changes reach Python only if you call <code>%set</code> afterwards. This mode is safer against accidental corruption, at the cost of the extra copy. <code>%get</code> allocates the copy itself and points the pointer argument at it: pass an unassociated pointer, as an allocation made beforehand is lost, and <code>deallocate</code> the copy before a second <code>%get</code> with <code>readonly=.true.</code> into the same pointer.</p>
 <h3 id="13-callback-functions">1.3 Callback functions</h3>
 <p>Callback functions allow Fortran to invoke Python code at runtime. This makes it possible to inject Python functionality, for example a machine-learning model or a custom analysis routine, into the Fortran execution flow with minimal changes to the existing codebase. On the Python side, a function is placed in <code>_kwargs</code> and converted to a C function pointer by <code>py2f()</code>. On the Fortran side, the pointer is retrieved with <code>dictType%get</code> and bound to a procedure pointer using <code>c_f_procpointer</code>.</p>
 <h4 id="python-side">Python side</h4>
@@ -608,7 +671,7 @@ $<span class="w"> </span>python3<span class="w"> </span>user_script.py
           <span class="p">}</span>
 </code></pre></div>
 
-<p><code>py2f()</code> wraps a Python function (<code>def</code> or <code>lambda</code>) as a C function pointer via <code>ctypes.CFUNCTYPE</code>. Other callables, such as bound methods, <code>functools.partial</code> objects, and instances with <code>__call__</code> but without <code>_kwargs</code>, are skipped. A <code>ctypes.Structure</code> instance with <code>_kwargs</code> is converted as a <a href="#nested-objects">nested object</a> even if it has <code>__call__</code>. The C function has one pointer parameter, which the Fortran interface below omits, so the Python function receives one positional argument with an undefined value: declare it as <code>def callback(*args)</code>. The return type is <code>c_long</code> (<code>INTEGER(8)</code>), or <code>c_double</code> if the function has a <code>-&gt; float</code> hint. Fortran receives an undefined value if the function has no parameters, or if ctypes cannot convert the returned object to the return type, e.g., <code>None</code> from a function without <code>return</code> or with a <code>-&gt; None</code> hint, or a <code>float</code> without a <code>-&gt; float</code> hint. In both cases ctypes prints the error to stderr.</p>
+<p><code>py2f()</code> wraps a Python function (<code>def</code> or <code>lambda</code>) as a C function pointer via <code>ctypes.CFUNCTYPE</code>. Other callables, such as bound methods, <code>functools.partial</code> objects, and instances with <code>__call__</code> but without <code>_kwargs</code>, are skipped. A <code>ctypes.Structure</code> instance with <code>_kwargs</code> is converted as a <a href="#nested-objects">nested object</a> even if it has <code>__call__</code>. Wrap any other callable in a <code>def</code> or <code>lambda</code>, as <code>py2f()</code> otherwise leaves the key out: the Fortran side <a href="#fortran-side">below</a> then never calls the callback, and a callback getter called without <code>enquireKey</code> stops with exit status 231 and the message "keyword ... not found in dictionary.", or with "keyword ... is not a function." for a <code>ctypes.Structure</code>. The C function has one pointer parameter, which the Fortran interface below omits, so the Python function receives one positional argument with an undefined value: declare it as <code>def callback(*args)</code>. The return type is <code>c_long</code> (<code>INTEGER(8)</code>), or <code>c_double</code> if the function has a <code>-&gt; float</code> hint. Fortran receives an undefined value if the function has no parameters, or if ctypes cannot convert the returned object to the return type, e.g., <code>None</code> from a function without <code>return</code> or with a <code>-&gt; None</code> hint, or a <code>float</code> without a <code>-&gt; float</code> hint. In both cases ctypes prints the error to stderr.</p>
 <h4 id="accessing-the-owning-object">Accessing the owning object</h4>
 <p>To allow the callback to access the owning object's data when invoked from Fortran, attach the object to the function as an attribute:</p>
 <div class="highlight"><pre><span></span><code><span class="n">callback</span><span class="o">.</span><span class="n">obj</span> <span class="o">=</span> <span class="bp">self</span>   <span class="c1"># &#39;obj&#39; is an arbitrary attribute name</span>
@@ -622,6 +685,7 @@ $<span class="w"> </span>python3<span class="w"> </span>user_script.py
     <span class="k">return</span> <span class="mi">0</span>
 </code></pre></div>
 
+<p>Change a NumPy array that Fortran holds with <code>[:]</code>, as above, instead of assigning a new array to the attribute, because Fortran keeps the address that <code>py2f()</code> passed.</p>
 <h4 id="fortran-side">Fortran side</h4>
 <p>Declare an abstract interface matching the callback's C signature, then retrieve and bind:</p>
 <div class="highlight"><pre><span></span><code><span class="c">! declare the expected C signature</span>
@@ -633,15 +697,22 @@ $<span class="w"> </span>python3<span class="w"> </span>user_script.py
 <span class="k">procedure</span><span class="p">(</span><span class="n">callback</span><span class="p">),</span><span class="w"> </span><span class="k">pointer</span><span class="w"> </span><span class="kd">::</span><span class="w"> </span><span class="n">PyCallback</span>
 <span class="k">type</span><span class="p">(</span><span class="kt">c_funptr</span><span class="p">)</span><span class="w">               </span><span class="kd">::</span><span class="w"> </span><span class="n">pyfuncPtr</span>
 
-<span class="c">! retrieve and bind the Python callback</span>
-<span class="k">call </span><span class="n">PyObj</span><span class="p">%</span><span class="n">get</span><span class="p">(</span><span class="s1">&#39;callback&#39;</span><span class="p">,</span><span class="w"> </span><span class="n">pyfuncPtr</span><span class="p">)</span>
-<span class="k">call </span><span class="nb">c_f_procpointer</span><span class="p">(</span><span class="n">pyfuncPtr</span><span class="p">,</span><span class="w"> </span><span class="n">PyCallback</span><span class="p">)</span>
+<span class="c">! retrieve and bind the Python callback if there is one</span>
+<span class="k">nullify</span><span class="p">(</span><span class="n">PyCallback</span><span class="p">)</span>
+<span class="k">if</span><span class="p">(</span><span class="n">PyObj</span><span class="p">%</span><span class="n">enquireKey</span><span class="p">(</span><span class="s1">&#39;callback&#39;</span><span class="p">))</span><span class="w"> </span><span class="k">then</span>
+<span class="k">    call </span><span class="n">PyObj</span><span class="p">%</span><span class="n">get</span><span class="p">(</span><span class="s1">&#39;callback&#39;</span><span class="p">,</span><span class="w"> </span><span class="n">pyfuncPtr</span><span class="p">)</span>
+<span class="w">    </span><span class="k">call </span><span class="nb">c_f_procpointer</span><span class="p">(</span><span class="n">pyfuncPtr</span><span class="p">,</span><span class="w"> </span><span class="n">PyCallback</span><span class="p">)</span>
+<span class="k">endif</span>
 
-<span class="c">! invoke it</span>
-<span class="n">ierror</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">PyCallback</span><span class="p">()</span>
+<span class="c">! invoke it and stop if it failed</span>
+<span class="k">if</span><span class="p">(</span><span class="nb">associated</span><span class="p">(</span><span class="n">PyCallback</span><span class="p">))</span><span class="w"> </span><span class="k">then</span>
+<span class="k">    </span><span class="nb">flush</span><span class="p">(</span><span class="mi">6</span><span class="p">)</span>
+<span class="w">    </span><span class="n">ierror</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">PyCallback</span><span class="p">()</span>
+<span class="w">    </span><span class="k">if</span><span class="p">(</span><span class="n">ierror</span><span class="w"> </span><span class="o">/=</span><span class="w"> </span><span class="mi">0</span><span class="p">)</span><span class="w"> </span><span class="k">error stop</span><span class="w"> </span><span class="s1">&#39;The Python callback failed.&#39;</span>
+<span class="k">endif</span>
 </code></pre></div>
 
-<p>The <code>getCFuncPtr</code> specific procedure of <code>dictType%get</code> resolves the <code>c_funptr</code> target. See <a href="#15-api-reference">section 1.5</a> for the full generic getter table.</p>
+<p>The <code>getCFuncPtr</code> specific procedure of <code>dictType%get</code> resolves the <code>c_funptr</code> target. See <a href="#15-api-reference">section 1.5</a> for the full generic getter table. A callback may be absent. Call <code>enquireKey</code> before the <code>%get</code> and test <code>associated()</code> before the call, as Fortran otherwise calls a null procedure pointer.</p>
 <h4 id="interaction-with-lazy-mode">Interaction with lazy mode</h4>
 <p>When arrays are retrieved in lazy (alias) mode before the callback is invoked, mutations made by the Python callback are immediately visible in the Fortran pointers:</p>
 <div class="highlight"><pre><span></span><code><span class="c">! alias into the Python buffers (zero-copy)</span>
@@ -655,21 +726,22 @@ $<span class="w"> </span>python3<span class="w"> </span>user_script.py
 <span class="k">call </span><span class="n">compute_energy</span><span class="p">(</span><span class="n">forces</span><span class="p">,</span><span class="w"> </span><span class="n">energy</span><span class="p">)</span>
 </code></pre></div>
 
-<p>In safe mode (<code>readonly=.true.</code>), the Fortran copy is isolated from the callback's changes. To pick up values modified by the callback, call <code>%get</code> again after the callback returns. See <a href="#12-workflow">section 1.2</a> Mode B for an example.</p>
+<p>In safe mode (<code>readonly=.true.</code>), the Fortran copy is isolated from the callback's changes. To pick up values modified by the callback, <code>deallocate</code> the copy and call <code>%get</code> again after the callback returns. See <a href="#12-workflow">section 1.2</a> Mode B for an example.</p>
 <h4 id="lifetime-and-error-handling">Lifetime and error handling</h4>
 <ul>
-<li>Keep the Python function and its owning object alive for as long as the Fortran side may invoke the callback. <code>py2f()</code> does not extend lifetimes.</li>
-<li>If a Python exception is raised inside the callback, catch it within the callback itself. An uncaught exception cannot propagate back through Fortran: ctypes prints it to stderr and Fortran receives an undefined return value.</li>
+<li>Keep the object that <code>py2f()</code> returns (the <code>ctypes.Structure</code>, or the result of <code>byref=True</code>) in a variable for as long as Fortran may call the callback, as this object holds the C function and the Python function. When it is freed, the next call from Fortran crashes or runs another Python function that ctypes has placed at the same address.</li>
+<li>Fortran and Python write to stdout through separate buffers, and their output appears out of order without flushes. Flush unit 6 in Fortran before calling Python (<code>flush(6)</code>, as above), print with <code>flush=True</code> in Python, and flush stdout before returning a failure or calling <code>os._exit</code>, which discards the buffer.</li>
+<li>An exception raised inside the callback, <code>AssertionError</code> and <code>SystemExit</code> included, never reaches the Python code that called Fortran. <code>py2f()</code> catches it, prints one line that begins with <code>&gt;&gt;&gt; DL_PY2F ERROR:</code> and names the callback and the exception, prints the traceback as well with <code>debug &gt; 0</code>, and returns -1 to Fortran, or NaN for a callback that returns <code>float</code>. Check the returned value on the Fortran side, as <a href="#fortran-side">above</a>. Without this check, Fortran carries on and the process can exit with status 0.</li>
 </ul>
 <h3 id="14-advanced-class-features">1.4 Advanced class features</h3>
 <p><a href="#11-getting-started">Section 1.1</a> shows only <code>_kwargs</code>. For larger applications, especially those with resizable arrays, structured data, or class hierarchies, DL_PY2F provides additional class attributes that automate initialisation and manage a columnar backing store.</p>
 <h4 id="class-attributes-reference">Class attributes reference</h4>
 <p><strong><code>_kwargs</code></strong> (required, <code>dict</code>).
-A dictionary mapping attribute names to their default values and data types. The default value determines the type that <code>py2f()</code> uses when converting the entry for Fortran, so the actual value assigned at runtime should match the default's type. Every entry becomes a field visible to Fortran after <code>py2f()</code> processes the object. Keys beginning with <code>_</code> are skipped. See <a href="#16-data-model">section 1.6</a> for the full list of supported types.</p>
+A dictionary mapping attribute names to their default values and data types. The default value determines the type that <code>py2f()</code> uses when converting the entry for Fortran, so the actual value assigned at runtime should match the default's type. Every entry becomes a field visible to Fortran after <code>py2f()</code> processes the object. Keys beginning with <code>_</code> are skipped. An entry of an unsupported type is also skipped, and reported only with <code>debug &gt; 2</code> (see <a href="#31-error-handling-and-diagnostics">section 3.1</a>). See <a href="#16-data-model">section 1.6</a> for the full list of supported types.</p>
 <p><strong><code>_fields</code></strong> (optional, sequence, namely <code>tuple</code> or <code>list</code>, of <code>str</code>).
 A tuple or list of attribute names that are backed by a single contiguous <code>RecArray</code> (<code>_mega</code>). Every field listed here must use 8‑byte‑aligned dtypes (<code>float64</code>, <code>int64</code>, <code>S8</code>, or a structured dtype whose sub‑fields are themselves 8‑byte‑aligned) so the record layout stays stable across C and Fortran. Structured arrays (see <a href="#structured-arrays-in-_kwargs-and-_fields">below</a>) can be included in <code>_fields</code>. Arrays in <code>_kwargs</code> that are <em>not</em> listed in <code>_fields</code> remain independent, they are still passed to Fortran but are not part of <code>_mega</code> and can have any shape.</p>
-<p><strong><code>_mega</code></strong> (auto‑created, <code>RecArray</code>).
-A <code>RecArray</code> (a <code>numpy.recarray</code> subclass from <code>dl_py2f.utils.nputils</code>) that holds the columnar data for all entries in <code>_fields</code>. It is a container array where all fields share the same first dimension, which makes it convenient for particle-based simulations and similar applications where many arrays (coordinates, charges, tags, etc.) must be resized together. Resizing <code>_mega</code> with <code>expand()</code> resizes all fields at once (e.g., <code>self._mega.expand(100)</code>). It is created automatically by the <code>@dl_py2f.utils.objutils.init()</code> decorator (see <a href="#the-objutilsinit-decorator">below</a>). Do not create <code>_mega</code> manually.</p>
+<p><strong><code>_mega</code></strong> (created by the application, <code>RecArray</code>).
+A <code>RecArray</code> (a <code>numpy.recarray</code> subclass from <code>dl_py2f.utils.nputils</code>) that holds the columnar data for all entries in <code>_fields</code>. It is a container array where all fields share the same first dimension, which makes it convenient for particle-based simulations and similar applications where many arrays (coordinates, charges, tags, etc.) must be resized together. Resizing <code>_mega</code> with <code>expand()</code> resizes all fields at once (e.g., <code>self._mega.expand(100)</code>). The application creates <code>_mega</code>, typically in a <code>size</code> setter (see <a href="#the-size-setter-and-_mega-resizing">below</a>). <code>py2f()</code> has read it under this name since DL_PY2F 1.1.9 (<code>_master</code> before). In 1.4.2 a class with <code>_fields</code> but no <code>_mega</code> makes <code>py2f()</code> raise <code>RuntimeError</code>, whereas 1.4.1 passed a width of 0 without a message, and Fortran then read and wrote neighbouring records. Copy the class definitions from the release of the <a href="https://github.com/stfc/dl_py2f-example">example</a> that matches the installed DL_PY2F.</p>
 <p><strong><code>_priorities</code></strong> (optional, sequence, namely <code>tuple</code> or <code>list</code>, of <code>str</code>).
 Controls the order in which <code>_kwargs</code> attributes are initialised when they depend on one another. Attributes listed earlier are initialised first. For example, if setting <code>coords</code> depends on <code>natoms</code> having been set, list <code>natoms</code> before <code>coords</code>.</p>
 <p><strong><code>_init</code></strong> (optional, sequence, namely <code>tuple</code> or <code>list</code>, of <code>str</code>).
@@ -734,7 +806,7 @@ Attributes that live only on the Python side. When <code>_internals</code> is li
 </code></pre></div>
 
 <h4 id="nested-objects">Nested objects</h4>
-<p>When a <code>_kwargs</code> entry is an object that itself has a <code>_kwargs</code> attribute, <code>py2f()</code> recursively converts it. This allows unlimited nesting depth. On the Fortran side, retrieve the nested handle with <code>dictType%get</code> into a <code>type(PyType)</code> pointer, then convert it to its own <code>dictType</code> with <code>ptr2dict</code>.</p>
+<p>When a <code>_kwargs</code> entry is a <code>ctypes.Structure</code> instance that itself has a <code>_kwargs</code> attribute, <code>py2f()</code> recursively converts it. This allows unlimited nesting depth. An instance of another class with <code>_kwargs</code> makes <code>py2f()</code> raise <code>TypeError</code>. On the Fortran side, retrieve the nested handle with <code>dictType%get</code> into a <code>type(PyType)</code> pointer, then convert it to its own <code>dictType</code> with <code>ptr2dict</code>.</p>
 <p>Python side:</p>
 <div class="highlight"><pre><span></span><code><span class="k">class</span> <span class="nc">GrandChild</span><span class="p">(</span><span class="n">ctypes</span><span class="o">.</span><span class="n">Structure</span><span class="p">):</span>
     <span class="n">_kwargs</span> <span class="o">=</span> <span class="p">{</span> <span class="s1">&#39;natoms&#39;</span> <span class="p">:</span> <span class="mi">0</span> <span class="p">}</span>
@@ -772,9 +844,9 @@ Attributes that live only on the Python side. When <code>_internals</code> is li
 <span class="k">call </span><span class="n">PyObj</span><span class="p">%</span><span class="n">finalise</span><span class="p">();</span><span class="w">         </span><span class="k">deallocate</span><span class="p">(</span><span class="n">PyObj</span><span class="p">)</span>
 </code></pre></div>
 
-<p>Any object without a <code>_kwargs</code> attribute is silently skipped by <code>py2f()</code>.</p>
+<p>Any object without a <code>_kwargs</code> attribute is skipped by <code>py2f()</code>, and reported only with <code>debug &gt; 2</code>.</p>
 <h4 id="scalars-and-mutability">Scalars and mutability</h4>
-<p>Python scalars (<code>int</code>, <code>float</code>, <code>bool</code>) in <code>_kwargs</code> are immutable objects. Once <code>py2f()</code> takes a snapshot, changing the Python attribute does not update the Fortran side, and Fortran cannot write back to a scalar either. There is currently no mechanism to make a true scalar mutable across the Python-Fortran boundary.</p>
+<p>Python scalars (<code>int</code>, <code>float</code>, <code>bool</code>) in <code>_kwargs</code> are immutable objects. Once <code>py2f()</code> takes a snapshot, changing the Python attribute does not update the Fortran side, and a Fortran <code>%set</code> on a scalar key writes into the copy that <code>py2f()</code> made, never into the Python attribute. There is currently no mechanism to make a true scalar mutable across the Python-Fortran boundary.</p>
 <p>The practical workaround is to use a <strong>one-element array</strong> instead of a scalar for any value that Fortran needs to modify:</p>
 <div class="highlight"><pre><span></span><code><span class="n">_kwargs</span> <span class="o">=</span> <span class="p">{</span>
             <span class="s1">&#39;energy&#39;</span><span class="p">:</span> <span class="n">numpy</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">numpy</span><span class="o">.</span><span class="n">float64</span><span class="p">),</span> <span class="c1"># mutable: one-element array</span>
@@ -859,10 +931,12 @@ Attributes that live only on the Python side. When <code>_internals</code> is li
     <code>python
     handle = dl_py2f.py2f(app)
     ierror = libapp.interface_example(handle)</code></li>
-<li><code>byref=True</code> — returns a <code>ctypes.byref()</code> pointer. This is a temporary object that cannot be stored or reused, so it is only suitable for immediate one-shot calls:
+<li><code>byref=True</code> — returns a <code>ctypes.byref()</code> object, which holds the <code>ctypes.Structure</code> and can be stored and passed to Fortran again:
     <code>python
-    ierror = libapp.interface_example(dl_py2f.py2f(app, byref=True))</code></li>
+    handle = dl_py2f.py2f(app, byref=True)
+    ierror = libapp.interface_example(handle)</code></li>
 </ul>
+<p>Keep the returned object in a variable for as long as Fortran may use the handle, e.g., to call a callback (<a href="#lifetime-and-error-handling">section 1.3</a>).</p>
 <h4 id="ptr2dict-handle-to-dictionary-conversion"><code>ptr2dict</code> — handle-to-dictionary conversion</h4>
 <ul>
 <li><strong><code>ptr2dict(metaPtr) -&gt; dictType</code></strong> (Fortran)
@@ -1005,12 +1079,12 @@ Attributes that live only on the Python side. When <code>_internals</code> is li
 <tr>
 <td><code>setOneDimInt</code></td>
 <td><code>integer(4) :: (:)</code></td>
-<td>1D int32 array, copies to Python</td>
+<td>1D int32 array, copies into an int64 key; never writes into an int32 key, and crashes on one with gfortran and Flang</td>
 </tr>
 <tr>
 <td><code>setTwoDimInt</code></td>
 <td><code>integer(4) :: (:,:)</code></td>
-<td>2D int32 array, copies to Python</td>
+<td>2D int32 array, copies into an int64 key; never writes into an int32 key, and crashes on one with gfortran and Flang</td>
 </tr>
 <tr>
 <td><code>setCCharArray</code></td>
@@ -1041,7 +1115,7 @@ Attributes that live only on the Python side. When <code>_internals</code> is li
 </code></pre></div>
 
 <h3 id="16-data-model">1.6 Data model</h3>
-<p><code>py2f()</code> converts each entry in <code>_kwargs</code> according to its Python type. The two tables below list all supported types, grouped into Python types and NumPy arrays.</p>
+<p><code>py2f()</code> converts each entry in <code>_kwargs</code> according to its Python type. The two tables below list all supported types, grouped into Python types and NumPy arrays. The safe choices in 1.4.2 are contiguous NumPy <code>float64</code> and <code>int64</code> arrays of rank 1 or 2, and Python scalars read with the getter that the table gives for their type: a scalar getter applied to another type, e.g., <code>getDouble</code> on a Python <code>int</code>, returns an undefined value without a message.</p>
 <h4 id="python-types">Python types</h4>
 <p>Python scalars and other built-in types are passed by value. They are immutable: changing the Python attribute after <code>py2f()</code> does not update the Fortran side, and Fortran cannot write back to them. To make a value writable from Fortran, use a one-element NumPy array instead (see <a href="#14-advanced-class-features">section 1.4</a>).</p>
 <table>
@@ -1071,17 +1145,17 @@ Attributes that live only on the Python side. When <code>_internals</code> is li
 <tr>
 <td><code>str</code></td>
 <td><code>CHARACTER(len=:), pointer</code></td>
-<td>Truncated to 256 characters if longer; use <code>trim()</code> on the Fortran side to obtain the actual content</td>
+<td>Truncated to 255 characters if longer; ASCII only, as a non-ASCII character makes <code>py2f()</code> raise <code>UnicodeEncodeError</code>; use <code>trim()</code> on the Fortran side to obtain the actual content</td>
 </tr>
 <tr>
 <td><code>list</code></td>
 <td><code>INTEGER(8)</code> array</td>
-<td>Converted to a NumPy array via <code>asarray</code>; if all elements are strings, joined with <code>;</code> and passed as a single <code>CHARACTER</code>; non-convertible lists are passed as <code>None</code></td>
+<td>Converted to a temporary NumPy array via <code>asarray</code>, which can be freed before Fortran reads it; pass an <code>int64</code> array instead; if all elements are strings, joined with <code>;</code> and passed as a single <code>CHARACTER</code>; non-convertible lists are passed as <code>None</code></td>
 </tr>
 <tr>
 <td><code>tuple</code></td>
-<td><code>INTEGER(8)</code> array</td>
-<td>Same treatment as <code>list</code></td>
+<td>nothing</td>
+<td>The key does not reach Fortran; pass an <code>int64</code> array instead</td>
 </tr>
 <tr>
 <td><code>dict</code></td>
@@ -1096,16 +1170,17 @@ Attributes that live only on the Python side. When <code>_internals</code> is li
 <tr>
 <td>function</td>
 <td><code>c_funptr</code></td>
-<td>C function pointer (<code>def</code> or <code>lambda</code> only); keep the Python function alive; see <a href="#13-callback-functions">section 1.3</a></td>
+<td>C function pointer (<code>def</code> or <code>lambda</code> only); keep the object that <code>py2f()</code> returns alive; see <a href="#13-callback-functions">section 1.3</a></td>
 </tr>
 <tr>
 <td>nested object</td>
 <td><code>PyType</code></td>
-<td>Recursive <code>py2f()</code> conversion; any object with a <code>_kwargs</code> attribute qualifies; objects without <code>_kwargs</code> are silently skipped; see <a href="#14-advanced-class-features">section 1.4</a></td>
+<td>Recursive <code>py2f()</code> conversion of a <code>ctypes.Structure</code> instance with a <code>_kwargs</code> attribute; an instance of another class with <code>_kwargs</code> makes <code>py2f()</code> raise <code>TypeError</code>; see <a href="#14-advanced-class-features">section 1.4</a></td>
 </tr>
 </tbody>
 </table>
-<p>Any type not listed above is silently skipped by <code>py2f()</code>.</p>
+<p>Any type not listed above is skipped by <code>py2f()</code>, and reported only with <code>debug &gt; 2</code>.</p>
+<p>Give every integer passed between Fortran and Python an explicit kind on the Fortran side, <code>integer(c_long)</code> or <code>integer(kind=8)</code>, as the size of a default integer changes with <code>-i8</code> or <code>-fdefault-integer-8</code>. Build and test with and without 8-byte default integers, as the GitHub workflows of the <a href="https://github.com/stfc/dl_py2f-example">example</a> do.</p>
 <h4 id="numpy-arrays">NumPy arrays</h4>
 <p>NumPy array entries are converted to <code>ndpointer</code> by <code>py2f()</code>. Fortran retrieves them via <code>dictType%get</code> as pointers (alias / lazy mode) or copies (safe mode with <code>readonly=.true.</code>). Because NumPy arrays are mutable containers, in‑place modifications on either side are visible to the other when aliased. Setting <code>readonly</code> on getters forces a copy, and mutating that copy will not affect the other side.</p>
 <table>
@@ -1138,9 +1213,15 @@ Attributes that live only on the Python side. When <code>_internals</code> is li
 </tr>
 <tr>
 <td><code>numpy.float32</code></td>
-<td><code>REAL(8)</code> array</td>
-<td>1, 2</td>
-<td>Pointer type declared as <code>c_double</code> by <code>py2f()</code>; ensure the source array is <code>float64</code> for correct results</td>
+<td>nothing</td>
+<td>none</td>
+<td>The key does not reach Fortran; convert the array to <code>float64</code></td>
+</tr>
+<tr>
+<td><code>numpy.bool_</code></td>
+<td>nothing</td>
+<td>none</td>
+<td>The key does not reach Fortran; pass an <code>int64</code> array instead</td>
 </tr>
 <tr>
 <td><code>numpy.S</code> / char array</td>
@@ -1168,7 +1249,7 @@ Attributes that live only on the Python side. When <code>_internals</code> is li
 </code></pre></div>
 
 <p><strong>Masked arrays.</strong> When the value is a <code>numpy.ma.MaskedArray</code>, the data portion is extracted via <code>.torecords()['_data']</code> and treated as a structured array. Mask information is passed alongside: for each field, a <code>LOGICAL</code> flag indicates whether it belongs to the mask.</p>
-<p>Other unrecognised dtypes cause the field to be skipped with a warning.</p>
+<p>A dtype that <code>py2f()</code> does not convert, e.g., <code>complex128</code> or <code>uint8</code>, makes <code>py2f()</code> print a warning and raise <code>TypeError</code>.</p>
 <p><strong>int32 deprecation note.</strong> The <code>get</code>/<code>set</code> generics retain their int32‑specific procedures, but prefer <code>int64</code> (<code>numpy.int64</code> / <code>INTEGER(8)</code>) for new code. The int32 <code>set</code> procedures (<code>setOneDimInt</code>, <code>setTwoDimInt</code>) write into int64 storage internally, which may cause unexpected implicit conversion. int32 paths receive less testing and may be removed in future releases.</p>
 <p><strong>Contiguity and strides.</strong>
 <code>py2f()</code> passes the raw memory address of the NumPy array (via <code>.ctypes.data</code>) without checking strides or contiguity. The developer must ensure arrays are contiguous before calling <code>py2f()</code>; non-contiguous slices or views will result in Fortran reading incorrect data. When using <code>_mega</code>, every field in <code>_fields</code> must use 8‑byte aligned dtypes to keep the <code>recarray</code> layout stable across C and Fortran.</p>
@@ -1203,7 +1284,7 @@ Attributes that live only on the Python side. When <code>_internals</code> is li
 </tbody>
 </table>
 <h3 id="17-memory-ownership">1.7 Memory ownership</h3>
-<p>In the Python-to-Fortran direction, Python owns all NumPy arrays and scalar objects; Fortran receives either aliases (zero‑copy pointers) or copies depending on the <code>readonly</code> flag. DL_PY2F never frees Python‑owned memory. The caller must keep the Python object and its NumPy backing arrays alive for the entire Fortran call because DL_PY2F does not extend their lifetime. Fortran‑side <code>dictType</code> handles point into Python buffers — dropping them (via <code>finalise</code> + <code>deallocate</code>) releases only the Fortran metadata, not the underlying data. Callback function pointers are stored by Fortran but owned by Python; the caller must keep the Python callable alive.</p>
+<p>In the Python-to-Fortran direction, Python owns all NumPy arrays and scalar objects; Fortran receives either aliases (zero‑copy pointers) or copies depending on the <code>readonly</code> argument. DL_PY2F never frees Python‑owned memory. The caller must keep the Python object and its NumPy backing arrays alive for the entire Fortran call because DL_PY2F does not extend their lifetime. Fortran‑side <code>dictType</code> handles point into Python buffers, and dropping them (via <code>finalise</code> + <code>deallocate</code>) releases only the Fortran metadata, not the underlying data. Callback function pointers are stored by Fortran but owned by Python; the caller must keep the object that <code>py2f()</code> returns alive, as it holds the Python callable.</p>
 <p><strong>Ownership matrix</strong></p>
 <table>
 <thead>
@@ -1265,7 +1346,7 @@ Attributes that live only on the Python side. When <code>_internals</code> is li
 
 <p>This is technically valid but dangerous — the developer should <code>nullify</code> local pointers after <code>finalise</code> to avoid accidentally writing to Python memory after the intended interaction is complete.</p>
 <h2 id="part-2-fortran-to-python-interoperability">Part 2 — Fortran-to-Python interoperability</h2>
-<p>Fortran-to-Python interoperability is for applications that already have data and logic in Fortran and want to access them from Python, for example reading module variables, modifying derived-type fields, or driving a Fortran library from a Python script. No changes to the Fortran source code are needed; DL_PY2F works by loading the compiled <code>.so</code> and parsing <code>.mod</code> files at runtime. This path currently supports gfortran, ifx, Flang, and nvfortran.</p>
+<p>Fortran-to-Python interoperability is for applications that already have data and logic in Fortran and want to access them from Python, for example reading module variables, modifying derived-type fields, or driving a Fortran library from a Python script. No changes to the Fortran source code are needed; DL_PY2F works by loading the compiled <code>.so</code> and parsing <code>.mod</code> files at runtime. It reads the <code>.mod</code> files and the dynamic symbol table of the library, and needs no debug information. This path supports gfortran, ifx, Flang, and nvfortran in the versions listed in <a href="#32-compatibility-and-limitations">section 3.2</a>.</p>
 <h3 id="21-getting-started">2.1 Getting started</h3>
 <p>Load the Fortran shared library, point to the directory containing the <code>.mod</code> files, and access Fortran variables with Python dot syntax:</p>
 <div class="highlight"><pre><span></span><code><span class="kn">import</span> <span class="nn">dl_py2f</span>
@@ -1287,56 +1368,51 @@ Attributes that live only on the Python side. When <code>_internals</code> is li
 <span class="n">dt</span><span class="o">.</span><span class="n">t2ar02</span><span class="p">[</span><span class="mi">3</span><span class="p">,</span><span class="mi">4</span><span class="p">]</span><span class="o">.</span><span class="n">t1ar01</span><span class="p">[</span><span class="mi">1</span><span class="p">]</span><span class="o">.</span><span class="n">rvar01</span> <span class="o">=</span> <span class="mf">3.41</span>
 </code></pre></div>
 
-<p>All access goes directly into Fortran memory, there are no copies. Writes take effect immediately on the Fortran side. Python objects must not outlive the Fortran allocation; if Fortran later <code>deallocate</code>s an array, the Python view becomes invalid.</p>
+<p>Reads and writes of variables go directly into Fortran memory without copies, and writes take effect immediately on the Fortran side. Module and variable names are case-insensitive in an attribute access, a key, <code>getValue</code>, and <code>setValue</code>, while <code>in</code> and <code>keys()</code> use lower case. The members of a derived type must be spelt in lower case. Python objects must not outlive the Fortran allocation; if Fortran later <code>deallocate</code>s an array, the Python view becomes invalid.</p>
 <h3 id="22-data-model">2.2 Data model</h3>
 <h4 id="supported-intrinsic-types">Supported intrinsic types</h4>
 <table>
 <thead>
 <tr>
 <th>Fortran type</th>
-<th>Python exposure</th>
+<th>Scalar in Python</th>
+<th>Array in Python (NumPy dtype)</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td><code>INTEGER(4)</code></td>
-<td><code>int</code> or <code>numpy.int32</code></td>
+<td><code>INTEGER(1)</code>, <code>(2)</code>, <code>(4)</code>, <code>(8)</code></td>
+<td><code>int</code></td>
+<td><code>int8</code>, <code>int16</code>, <code>int32</code>, <code>int64</code></td>
 </tr>
 <tr>
-<td><code>INTEGER(8)</code></td>
-<td><code>int</code> or <code>numpy.int64</code></td>
+<td><code>REAL(4)</code>, <code>REAL(8)</code></td>
+<td><code>float</code></td>
+<td><code>float32</code>, <code>float64</code></td>
 </tr>
 <tr>
-<td><code>REAL(4)</code></td>
-<td><code>numpy.float32</code> (read/write; may copy)</td>
+<td><code>COMPLEX(4)</code>, <code>COMPLEX(8)</code></td>
+<td><code>complex</code></td>
+<td><code>complex64</code>, <code>complex128</code></td>
 </tr>
 <tr>
-<td><code>REAL(8)</code></td>
-<td><code>numpy.float64</code></td>
+<td><code>LOGICAL(1)</code>, <code>(2)</code>, <code>(4)</code>, <code>(8)</code></td>
+<td><code>bool</code></td>
+<td><code>int8</code>, <code>int16</code>, <code>int32</code>, <code>int64</code></td>
 </tr>
 <tr>
-<td><code>COMPLEX(4)</code></td>
-<td><code>c_complex4</code> struct with <code>re</code> and <code>im</code> fields (<code>c_float</code>)</td>
-</tr>
-<tr>
-<td><code>COMPLEX(8)</code></td>
-<td><code>c_complex8</code> struct with <code>re</code> and <code>im</code> fields (<code>c_double</code>)</td>
-</tr>
-<tr>
-<td><code>LOGICAL</code></td>
-<td><code>bool</code> (via <code>c_bool</code>)</td>
-</tr>
-<tr>
-<td><code>CHARACTER</code></td>
-<td><code>str</code> or NumPy <code>S</code></td>
+<td><code>CHARACTER(len=n)</code></td>
+<td><code>str</code> of <code>n</code> characters</td>
+<td><code>S&lt;n&gt;</code></td>
 </tr>
 <tr>
 <td>derived type</td>
 <td><code>DL_DT</code> proxy with dotted field access</td>
+<td>proxy of <code>DL_DT</code> elements</td>
 </tr>
 </tbody>
 </table>
-<p><code>c_complex4</code> and <code>c_complex8</code> are <code>ctypes.Structure</code> subclasses. Access the real and imaginary parts as <code>val.re</code> and <code>val.im</code>.</p>
+<p>A default kind takes the width that the compiler options give it, e.g., 8 bytes for a default <code>integer</code> with <code>-fdefault-integer-8</code>. A logical array reads as an integer view of the same width, whose elements hold 0 for <code>.false.</code> and the <code>.true.</code> value of the compiler for <code>.true.</code>: 1 with gfortran and Flang, and -1 with ifx and nvfortran. A <code>str</code> keeps the trailing blanks of the Fortran value. With <code>return_ctype=True</code> (see <a href="#24-api-reference">section 2.4</a>), a complex scalar reads as <code>c_complex4</code> or <code>c_complex8</code>, <code>ctypes.Structure</code> subclasses with the fields <code>re</code> and <code>im</code>.</p>
 <h4 id="supported-array-ranks">Supported array ranks</h4>
 <table>
 <thead>
@@ -1356,11 +1432,11 @@ Attributes that live only on the Python side. When <code>_internals</code> is li
 </tr>
 <tr>
 <td>LOGICAL</td>
-<td>Scalar only (rank 0)</td>
+<td>Any rank, as integer views</td>
 </tr>
 <tr>
 <td>CHARACTER</td>
-<td>Scalar and 1D. Two‑dimensional character arrays are unsupported</td>
+<td>Any rank, as NumPy <code>S</code> views</td>
 </tr>
 <tr>
 <td>Derived type</td>
@@ -1368,9 +1444,9 @@ Attributes that live only on the Python side. When <code>_internals</code> is li
 </tr>
 </tbody>
 </table>
-<p>Rank information is extracted from <code>.mod</code> metadata and the compiler's array descriptor at runtime, so there is no compile‑time rank limit for numeric types.</p>
+<p>Rank information is extracted from <code>.mod</code> metadata and the compiler's array descriptor at runtime, so there is no compile‑time rank limit. The tests in <a href="#32-compatibility-and-limitations">section 3.2</a> cover ranks 0 to 3.</p>
 <h4 id="supported-fortran-attributes">Supported Fortran attributes</h4>
-<p>Variables and array members with the <code>allocatable</code> or <code>pointer</code> attribute are fully supported, including deferred-length characters (<code>character(len=:), allocatable</code> or <code>character(len=:), pointer</code>). For <code>pointer</code> variables, DL_PY2F dereferences the pointer automatically and exposes the target. Pointers must be initialised (e.g., <code>=&gt; null()</code>) before DL_PY2F accesses them; uninitialised pointers may cause undefined behaviour.</p>
+<p>Variables with the <code>allocatable</code>, <code>pointer</code>, <code>target</code>, <code>protected</code>, or <code>bind(c)</code> attribute, parameters, and members with the <code>allocatable</code> or <code>pointer</code> attribute are supported. For <code>pointer</code> variables, DL_PY2F dereferences the pointer automatically and exposes the target. An unallocated variable or member, or a disassociated pointer, reads as <code>None</code>. Pointers must be initialised (e.g., <code>=&gt; null()</code>) before DL_PY2F accesses them; uninitialised pointers may cause undefined behaviour. Deferred-length characters (<code>character(len=:), allocatable</code> or <code>character(len=:), pointer</code>) are not supported.</p>
 <h4 id="linked-lists">Linked lists</h4>
 <p>Fortran derived types that contain a <code>pointer</code> member pointing to the same type (i.e., a linked-list node) are fully supported. DL_PY2F dereferences each link lazily — the next node is constructed only when the pointer member is accessed in Python. The entire chain can be traversed by following the pointer member repeatedly:</p>
 <div class="highlight"><pre><span></span><code><span class="n">node</span> <span class="o">=</span> <span class="n">dt</span><span class="o">.</span><span class="n">head</span>
@@ -1381,14 +1457,82 @@ Attributes that live only on the Python side. When <code>_internals</code> is li
 
 <p>Traversal stops automatically when a null or unassociated pointer is encountered. This works for arbitrarily deep chains with no limit on the number of nodes.</p>
 <h4 id="arrays-contiguity-and-strides">Arrays, contiguity, and strides</h4>
-<p>DL_PY2F reads strides and shape from <code>.mod</code> metadata and the compiler's array descriptor, then constructs NumPy views that mirror the Fortran memory layout with <code>copy=False</code>. No copies are made.</p>
-<p>Because Fortran uses column-major (Fortran order) and NumPy defaults to row-major (C order), the dimensions of the array appear reversed on the Python side. For example, a Fortran array declared as <code>real(kind=8) :: a(3,4)</code> appears as a NumPy array with shape <code>(4,3)</code>. Additionally, Fortran arrays are 1-indexed while NumPy arrays are 0-indexed.</p>
+<p>DL_PY2F reads strides and shape from <code>.mod</code> metadata and the compiler's array descriptor, then constructs NumPy views that mirror the Fortran memory layout with <code>copy=False</code>. For variables, no copies are made.</p>
+<p>Because Fortran uses column-major (Fortran order) and NumPy defaults to row-major (C order), the dimensions of the array appear reversed on the Python side. For example, a Fortran array declared as <code>real(kind=8) :: a(3,4)</code> appears as a NumPy array with shape <code>(4,3)</code>. A NumPy index starts at 0 whatever lower bound the Fortran declaration gives, while an index inside the name passed to <code>getValue</code> is a Fortran index with the declared bounds, e.g., <code>lib.getValue('my_lb(0)', module='my_mod')</code> for <code>integer :: my_lb(0:4)</code>.</p>
 <p>The resulting views (both numeric arrays and arrays of derived types) support standard NumPy indexing, including slicing, negative indices, fancy indexing, <code>Ellipsis</code> (<code>...</code>), and <code>None</code> (newaxis). For example:</p>
 <div class="highlight"><pre><span></span><code><span class="k">for</span> <span class="n">elem</span> <span class="ow">in</span> <span class="n">dt</span><span class="o">.</span><span class="n">t2ar02</span><span class="p">[:,</span> <span class="mi">2</span><span class="p">]:</span>
     <span class="nb">print</span><span class="p">(</span><span class="n">elem</span><span class="o">.</span><span class="n">ivar04</span><span class="p">)</span>
 </code></pre></div>
 
-<p>For deferred (allocatable or pointer) arrays, DL_PY2F uses the <code>.mod</code> metadata to locate the array descriptor within the shared library's data segment, then reads the descriptor at runtime to determine the current shape, strides, and bounds. Matching NumPy views are constructed automatically when you access the array with Python dot syntax.</p>
+<p>For deferred (allocatable or pointer) arrays, DL_PY2F uses the <code>.mod</code> metadata to locate the array descriptor within the shared library's data segment, then reads the descriptor at runtime to determine the current shape, strides, and bounds. Matching NumPy views are constructed automatically when you access the array with Python dot syntax. A pointer whose target is not contiguous, e.g., <code>my_p =&gt; my_a(1:6:2)</code>, reads as a read-only view with the strides of the target.</p>
+<h4 id="reads-and-writes">Reads and writes</h4>
+<p>The table below lists what a read returns and what a write does. A read is an attribute access, e.g., <code>lib.modules.my_mod.my_var</code>, or a call to <code>getValue</code>, and a write is an assignment to the same attribute or a call to <code>setValue</code>:</p>
+<table>
+<thead>
+<tr>
+<th>Entity</th>
+<th>Read</th>
+<th>Write</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Numeric scalar</td>
+<td>Python <code>int</code>, <code>float</code>, or <code>complex</code></td>
+<td>Stored with the width of the kind. For an integer kind, a value outside its range or not an integer raises <code>RuntimeError</code></td>
+</tr>
+<tr>
+<td><code>LOGICAL</code> scalar</td>
+<td>Python <code>bool</code></td>
+<td>A Python <code>bool</code> is stored as 0 or the <code>.true.</code> value of the compiler over the whole width of the kind</td>
+</tr>
+<tr>
+<td><code>CHARACTER(len=n)</code> scalar</td>
+<td>Python <code>str</code> of <code>n</code> characters</td>
+<td>Padded with blanks to <code>n</code> bytes. A value that is still longer than <code>n</code> characters after its trailing blanks are removed raises <code>RuntimeError</code> and leaves the variable unchanged</td>
+</tr>
+<tr>
+<td>Array</td>
+<td>NumPy view of the Fortran memory</td>
+<td>A <code>list</code>, <code>tuple</code>, or NumPy array of the same shape is copied in, and a scalar is copied to every element. Another shape, or an integer outside the range of the kind, raises <code>RuntimeError</code>. Logical arrays take Python <code>bool</code> values as logical scalars do. For an <code>S</code> array, <code>str</code> and <code>bytes</code> values are padded with blanks, a value that is still longer than an element after its trailing blanks are removed raises <code>RuntimeError</code> and leaves the array unchanged, and a NumPy array of the same dtype is copied unchanged</td>
+</tr>
+<tr>
+<td>Pointer to a target that is not contiguous</td>
+<td>Read-only NumPy view</td>
+<td>Raises <code>ValueError</code></td>
+</tr>
+<tr>
+<td>Unallocated variable or disassociated pointer</td>
+<td><code>None</code></td>
+<td>Raises <code>RuntimeError</code></td>
+</tr>
+<tr>
+<td>Parameter</td>
+<td>Python value, or read-only NumPy array</td>
+<td>Raises <code>RuntimeError</code>; a write into the read-only array raises <code>ValueError</code></td>
+</tr>
+<tr>
+<td>Procedure pointer</td>
+<td>Address as <code>int</code>, or <code>None</code> when null</td>
+<td>Raises <code>RuntimeError</code></td>
+</tr>
+<tr>
+<td>Derived type, or pointer to one</td>
+<td><code>DL_DT</code></td>
+<td>Write its members as above</td>
+</tr>
+<tr>
+<td>Array of a derived type</td>
+<td>Proxy of <code>DL_DT</code> elements</td>
+<td>Write the members of its elements as above</td>
+</tr>
+<tr>
+<td>Name that the module does not have</td>
+<td>Raises <code>RuntimeError</code></td>
+<td>Raises <code>RuntimeError</code></td>
+</tr>
+</tbody>
+</table>
 <h4 id="memory-ownership">Memory ownership</h4>
 <p>In the Fortran-to-Python direction, the ownership model is the reverse of the Python-to-Fortran direction (<a href="#17-memory-ownership">section 1.7</a>): Fortran owns all variables and arrays, and Python receives thin views that point directly into the Fortran data segment. These views take two forms:</p>
 <ul>
@@ -1396,11 +1540,15 @@ Attributes that live only on the Python side. When <code>_internals</code> is li
 <li><strong>Derived types</strong> are exposed as <code>DL_DT</code> proxy objects (see <a href="#24-api-reference">section 2.4</a>).</li>
 </ul>
 <p>Dropping a Python view or <code>DL_DT</code> object does not free Fortran memory. However, if Fortran deallocates the underlying storage or the shared library is unloaded, the Python view becomes invalid. In practice the <code>.so</code> stays loaded for the lifetime of the process, so views remain valid as long as Fortran does not deallocate. DL_PY2F never allocates or frees Fortran memory.</p>
-<p><strong>Unsupported cases.</strong> Two‑dimensional <code>CHARACTER</code> arrays, non‑contiguous Fortran layouts that cannot be described from <code>.mod</code> metadata, and compiler‑specific kinds beyond those listed above.</p>
+<p><strong>Unsupported cases.</strong> Kinds without a <code>ctypes</code> type, e.g., <code>real(kind=16)</code>, and parameters of a derived type that have no symbol in the library. A read of either raises <code>RuntimeError</code>.</p>
 <h3 id="23-initialisation-and-teardown">2.3 Initialisation and teardown</h3>
 <p>The loading sequence is shown in <a href="#21-getting-started">section 2.1</a>. Additional notes:</p>
 <ul>
 <li>Loading a library and parsing modules can be called multiple times on the same instance without side effects; repeated calls reuse the cached metadata. To force re-parsing, use <code>parseAllModules(..., overwrite=True)</code>.</li>
+<li>Parsing is lazy. When <code>my_mod.mod</code> lies directly in a directory given to <code>moddir</code>, the first access to <code>lib.modules.my_mod</code> parses that file, and with Flang and nvfortran also the module files of the modules that it uses. Otherwise the first access parses every <code>.mod</code> file in these directories and their subdirectories, as does the first <code>in</code>, <code>len()</code>, loop over <code>lib.modules</code>, or call to its methods <code>keys()</code>, <code>items()</code>, or <code>values()</code>.</li>
+<li>Every new <code>DL_DL</code> object parses the module files again. Create it once and keep it, e.g., as an attribute of the Python object that calls the Fortran code.</li>
+<li>Give <code>moddir</code> the directory that holds the <code>.mod</code> files of the build whose library Python loads, e.g., the directory that <code>CMAKE_Fortran_MODULE_DIRECTORY</code> names, and keep the module files of other builds out of it. When two files define the same module, DL_PY2F keeps the file that it parses first and ignores the others without a message. It does not check that a module file comes from the build of the loaded library.</li>
+<li>DL_PY2F parses only the files whose names end in <code>.mod</code>, which leaves out the submodule files of gfortran (<code>.smod</code>). Flang writes its submodule files as <code>&lt;module&gt;-&lt;submodule&gt;.mod</code>, which DL_PY2F parses.</li>
 <li>Multiple <code>DL_DL</code> instances for different libraries can coexist in the same process.</li>
 <li>There is no mandatory teardown beyond normal Python garbage collection. The <code>.so</code> stays loaded for the lifetime of the process. Fortran finalisation remains Fortran's responsibility.</li>
 </ul>
@@ -1416,16 +1564,28 @@ Attributes that live only on the Python side. When <code>_internals</code> is li
   Returns a list of exported symbol names. Internal Fortran helper symbols (copy, deallocate, vtab, etc.) are filtered out automatically.</p>
 </li>
 <li>
+<p><strong><code>dl.nsymbols</code></strong> (property)
+  Returns the number of names in <code>dl.symbols</code>.</p>
+</li>
+<li>
+<p><strong><code>dl.getModuleSymbols(module)</code></strong>
+  Returns the names in <code>dl.symbols</code> that contain the string <code>module</code>, in any case.</p>
+</li>
+<li>
 <p><strong><code>dl.modulenames</code></strong> (property)
-  Extracts unique Fortran module names from the symbol table.</p>
+  Extracts unique Fortran module names from the symbol table. It returns an empty list for libraries built with Flang, ifx, or nvfortran.</p>
 </li>
 <li>
 <p><strong><code>dl.modules</code></strong> (property)
-  Returns a dictionary-like object supporting attribute-style access to parsed Fortran modules (e.g., <code>dl.modules.my_mod.my_var</code>). Parsing is lazy: the first access triggers the parse of all <code>.mod</code> files registered via <code>moddir</code>.</p>
+  Returns a dictionary-like object that gives access to the parsed Fortran modules by attribute, e.g., <code>dl.modules.my_mod.my_var</code>, or by key, e.g., <code>dl.modules['my_mod']</code> or <code>dl.modules.get('my_mod')</code>. Names are case-insensitive (see <a href="#21-getting-started">section 2.1</a>), and parsing is lazy (see <a href="#23-initialisation-and-teardown">section 2.3</a>).</p>
 </li>
 <li>
 <p><strong><code>dl.moddir</code></strong> (property / setter)
-  Registers one or more directories containing <code>.mod</code> files. No ownership is transferred. If the path does not exist, a warning is printed but no exception is raised. Fortran submodule files (<code>.smod</code>) are not tested and may not be supported.</p>
+  Each assignment adds one directory containing <code>.mod</code> files, and a read returns the list of directories. No ownership is transferred. A directory that does not exist is not added: DL_PY2F prints <code>&gt;&gt;&gt; DL_PY2F ERROR: Directory ... does not exist.</code> and raises no exception.</p>
+</li>
+<li>
+<p><strong><code>dl.return_ctype</code></strong> (property / setter)
+  With <code>True</code>, a read of a scalar variable through <code>dl.modules</code> returns a <code>ctypes</code> object at the Fortran address instead of a Python value, e.g., <code>c_int</code> for an <code>integer(4)</code>, the integer type of the same width for a logical, holding 0 or the <code>.true.</code> value of the compiler, and <code>c_complex4</code> or <code>c_complex8</code> for a complex. Arrays read as NumPy views either way. The default is <code>False</code>, and the argument <code>return_ctype</code> of <code>getValue</code> has the same meaning.</p>
 </li>
 <li>
 <p><strong><code>dl.searchSymbol(*keywords)</code></strong>
@@ -1433,24 +1593,24 @@ Attributes that live only on the Python side. When <code>_internals</code> is li
 </li>
 <li>
 <p><strong><code>dl.parseModule(modpath, padding=True, debug=False)</code></strong>
-  Parses a single <code>.mod</code> file (gfortran gzip format, Flang text format, or nvfortran V35 ASCII format; auto‑detected). Returns a dictionary with per‑variable entries describing their type, shape, and layout. The <code>padding</code> argument controls whether struct‑alignment padding is applied; the default <code>True</code> is correct for most cases and should not normally be changed.</p>
+  Parses a single <code>.mod</code> file (gfortran gzip format, ifx binary format, Flang text format, or nvfortran V35 ASCII format; auto‑detected). Returns a dictionary with per‑variable entries describing their type, shape, and layout. It returns <code>None</code> when the file does not exist, and raises <code>RuntimeError</code> when the file is not a module file of these compilers or cannot be parsed. With <code>debug=True</code>, the gfortran parser also writes the entries into <code>._dl_py2f_&lt;module&gt;.txt</code> in the current directory. The <code>padding</code> argument controls whether struct‑alignment padding is applied; the default <code>True</code> is correct for most cases and should not normally be changed.</p>
 </li>
 <li>
 <p><strong><code>dl.parseAllModules(moddir, recursive=True, padding=True, overwrite=False)</code></strong>
-  Walks a directory tree for <code>.mod</code> files and calls <code>parseModule</code> on each. Results are merged into <code>dl.modules</code>. Setting <code>overwrite=True</code> replaces previously parsed entries.</p>
+  Walks a directory tree and calls <code>parseModule</code> on each file whose name ends in <code>.mod</code>. Results are merged into <code>dl.modules</code>, which it returns. A module that a previous <code>parseAllModules</code> call or an attribute access parsed is parsed again only with <code>overwrite=True</code>, which replaces the previously parsed entries. For a file that cannot be parsed, it prints <code>&gt;&gt;&gt; WARNING: Module file ... cannot be parsed.</code> and goes on. With <code>recursive=False</code> it parses only the files directly in <code>moddir</code>.</p>
 </li>
 <li>
-<p><strong><code>dl.getValue(symbol, ctype=c_int, shape=(), module='', return_ctype=False, debug=False)</code></strong>
-  Retrieves a variable, array, or derived‑type handle. Returns a view rather than owning the memory. Supports <code>%</code>‑separated member access paths for derived‑type fields (e.g., <code>'my_type%coords'</code>). It fails if the symbol is not found or the type or layout is unsupported.</p>
+<p><strong><code>dl.getValue(symbol, ctype=None, shape=(), module='', return_ctype=False, debug=False)</code></strong>
+  Retrieves a variable, parameter, array, or derived‑type handle. Returns a view rather than owning the memory. With <code>module</code>, DL_PY2F takes the type and the shape of a name in the module file from that file and ignores <code>ctype</code> and <code>shape</code>. The name may carry Fortran indices and paths to members separated by <code>%</code>, e.g., <code>'my_atoms(2)%id'</code>, where the indices follow the Fortran order and the declared bounds, and an index out of bounds, a section, or a substring raises <code>RuntimeError</code>. Without <code>module</code>, <code>symbol</code> is the name of a symbol in the library, read as <code>ctype</code> (default <code>c_int</code>) and, when <code>shape</code> is given, as an array of that shape in Fortran order, which the NumPy view shows reversed. With nvfortran, such a symbol can be a storage block that holds several variables, and the read starts at the beginning of the block. A name that is not in the module file raises <code>RuntimeError</code>, which is also an <code>AttributeError</code>, so <code>hasattr()</code> returns <code>False</code> for it. With both <code>ctype</code> and <code>shape</code>, <code>getValue</code> reads such a name from its symbol in the library instead, if there is one.</p>
 </li>
 <li>
 <p><strong><code>dl.setValue(symbol, value, module='', debug=False)</code></strong>
-  Writes a value into a Fortran variable, mutating Fortran state directly. It fails on type or shape mismatches or when the target is read‑only.</p>
+  Writes <code>value</code> into a variable of <code>module</code> as an assignment to <code>dl.modules.&lt;module&gt;.&lt;symbol&gt;</code> does (see <a href="#reads-and-writes">Reads and writes</a>). <code>symbol</code> may be a path to a member separated by <code>%</code>, e.g., <code>'my_atom%id'</code>. It raises <code>RuntimeError</code> when <code>module</code> is not given, when the module has no variable of that name, and for an array element, a parameter, a procedure pointer, or an unallocated variable.</p>
 </li>
 </ul>
 <p>Example:
   <code>python
-  v = lib.getValue('var01_of_real', float, module='yourmodule')
+  v = lib.getValue('var01_of_real', module='yourmodule')
   lib.setValue('var01_of_real', 3.14, module='yourmodule')</code></p>
 <h4 id="bytelevel-setters-static-methods-on-dl_dl">Byte‑level setters (static methods on <code>DL_DL</code>)</h4>
 <p>These static methods write a value directly into Fortran memory at a given address:</p>
@@ -1465,8 +1625,8 @@ Attributes that live only on the Python side. When <code>_internals</code> is li
 <tbody>
 <tr>
 <td><code>DL_DL.setInt(entity, val)</code></td>
-<td><code>c_int</code></td>
-<td>4 B</td>
+<td><code>c_byte</code> to <code>c_long</code></td>
+<td>size of <code>entity</code></td>
 </tr>
 <tr>
 <td><code>DL_DL.setLong(entity, val)</code></td>
@@ -1493,8 +1653,19 @@ Attributes that live only on the Python side. When <code>_internals</code> is li
 <td><code>c_double</code></td>
 <td>8 B</td>
 </tr>
+<tr>
+<td><code>DL_DL.setComplex(entity, val)</code></td>
+<td><code>c_complex4</code>, <code>c_complex8</code></td>
+<td>8 B, 16 B</td>
+</tr>
+<tr>
+<td><code>DL_DL.setArray(entity, val)</code></td>
+<td>NumPy view</td>
+<td>whole array</td>
+</tr>
 </tbody>
 </table>
+<p><code>setInt</code> raises <code>RuntimeError</code> for a value that is not an integer within the range of the type, and <code>setLong</code> raises <code>struct.error</code>. DL_PY2F writes an <code>integer(8)</code> variable or member with <code>setInt</code>. <code>setChar</code> pads the value with blanks to <code>length</code> characters. <code>setArray</code> applies the checks of <a href="#reads-and-writes">Reads and writes</a> before it copies the value into the view.</p>
 <h4 id="dl_dt-derivedtype-proxy">DL_DT — derived‑type proxy</h4>
 <p><code>DL_DT</code> is a Python proxy for a Fortran derived‑type instance. It does not own the Fortran memory; it provides read and write access to the fields of the type via Python's dot syntax. Given the following Fortran module:</p>
 <div class="highlight"><pre><span></span><code><span class="k">module </span><span class="n">yourModule</span>
@@ -1542,25 +1713,87 @@ Attributes that live only on the Python side. When <code>_internals</code> is li
 <li><strong>Lazy and cached.</strong> Nested derived‑type members are constructed on first access. Accessing the same member repeatedly returns the same proxy object without constructing a new one.</li>
 <li><strong>Arrays of derived types</strong> support multi‑dimensional indexing, iteration, <code>len()</code>, and properties <code>shape</code>, <code>ndim</code>, <code>dtype</code>, <code>size</code>, <code>T</code>, and <code>__array__</code>. Python‑style slicing (negative indices, <code>Ellipsis</code>, <code>None</code>) is also supported.</li>
 <li><strong>Pointer members</strong> are dereferenced automatically. Linked-list structures (where a pointer member points to the same type) can be traversed by accessing the pointer member repeatedly (e.g., <code>node.next.next</code>); traversal stops when a null or unassociated pointer is encountered.</li>
+<li><strong>Member names</strong> are in lower case. A member that the type does not have raises <code>AttributeError</code>.</li>
+<li><strong>Assignment</strong> to a member writes as <a href="#reads-and-writes">Reads and writes</a> lists, and a member array is written in place.</li>
 <li><strong><code>dt.setValue(name, value)</code></strong> — sets a member value by name, dispatching to the appropriate byte‑level setter based on the member's type.</li>
 </ul>
+<h3 id="25-verifying-fortran-to-python-reads">2.5 Verifying Fortran-to-Python reads</h3>
+<p>DL_PY2F reads the <code>.mod</code> files with a separate parser for each compiler, and no parser verifies the version of the compiler. Check every module variable that an application reads or writes, and repeat the check for each compiler, each version of it, and each set of compiler options with which the application is released, e.g., with and without 8-byte default integers.</p>
+<ol>
+<li>Add to the library a <code>bind(c)</code> routine that prints the variables, and call it after each read and each write.</li>
+<li>Run each read and each write in its own child process, so that a crash ends only that test. Start the script as <code>$ python3 -X faulthandler my_verify.py</code> to see the Python line at which a child crashed.</li>
+<li>After a write, compare every other variable with its value before the write, to find a write that changed another variable.</li>
+<li>Compare the values with those of a build with another compiler, e.g., gfortran or Flang.</li>
+</ol>
+<p>The module below has such a routine, <code>my_print</code>:</p>
+<div class="highlight"><pre><span></span><code><span class="k">module </span><span class="n">my_module</span>
+<span class="w">    </span><span class="k">implicit none</span>
+
+<span class="k">    </span><span class="kt">integer</span><span class="w">      </span><span class="kd">::</span><span class="w"> </span><span class="n">my_count</span><span class="w">  </span><span class="o">=</span><span class="w"> </span><span class="mi">3</span>
+<span class="w">    </span><span class="kt">real</span><span class="p">(</span><span class="nb">kind</span><span class="o">=</span><span class="mi">8</span><span class="p">)</span><span class="w"> </span><span class="kd">::</span><span class="w"> </span><span class="n">my_energy</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="o">-</span><span class="mf">1.5d0</span>
+
+<span class="k">contains</span>
+<span class="k">    subroutine </span><span class="n">my_print</span><span class="p">()</span><span class="w"> </span><span class="k">bind</span><span class="p">(</span><span class="n">c</span><span class="p">,</span><span class="w"> </span><span class="n">name</span><span class="o">=</span><span class="s1">&#39;my_print&#39;</span><span class="p">)</span>
+<span class="w">        </span><span class="k">print</span><span class="w"> </span><span class="s1">&#39;(a,i0)&#39;</span><span class="w">     </span><span class="p">,</span><span class="w"> </span><span class="s1">&#39;Fortran: my_count  &#39;</span><span class="p">,</span><span class="w"> </span><span class="n">my_count</span>
+<span class="w">        </span><span class="k">print</span><span class="w"> </span><span class="s1">&#39;(a,es24.16)&#39;</span><span class="p">,</span><span class="w"> </span><span class="s1">&#39;Fortran: my_energy &#39;</span><span class="p">,</span><span class="w"> </span><span class="n">my_energy</span>
+<span class="w">        </span><span class="nb">flush</span><span class="p">(</span><span class="mi">6</span><span class="p">)</span>
+<span class="w">    </span><span class="k">endsubroutine </span><span class="n">my_print</span>
+<span class="k">endmodule </span><span class="n">my_module</span>
+</code></pre></div>
+
+<p>The script <code>my_verify.py</code> runs one read and one write, each in a child process:</p>
+<div class="highlight"><pre><span></span><code><span class="kn">import</span> <span class="nn">os</span><span class="o">,</span> <span class="nn">sys</span>
+<span class="kn">import</span> <span class="nn">dl_py2f</span>
+
+<span class="n">lib</span> <span class="o">=</span> <span class="n">dl_py2f</span><span class="o">.</span><span class="n">DL_DL</span><span class="p">(</span><span class="s1">&#39;/path/to/libmy_app.so&#39;</span><span class="p">)</span>
+<span class="n">lib</span><span class="o">.</span><span class="n">moddir</span> <span class="o">=</span> <span class="s1">&#39;/path/to/my_modules&#39;</span>
+
+<span class="k">def</span> <span class="nf">runTest</span><span class="p">(</span><span class="n">test</span><span class="p">):</span>
+    <span class="n">sys</span><span class="o">.</span><span class="n">stdout</span><span class="o">.</span><span class="n">flush</span><span class="p">()</span>
+    <span class="n">pid</span> <span class="o">=</span> <span class="n">os</span><span class="o">.</span><span class="n">fork</span><span class="p">()</span>
+    <span class="k">if</span> <span class="n">pid</span> <span class="o">==</span> <span class="mi">0</span><span class="p">:</span>
+        <span class="n">test</span><span class="p">(</span><span class="n">lib</span><span class="o">.</span><span class="n">modules</span><span class="o">.</span><span class="n">my_module</span><span class="p">)</span>
+        <span class="n">sys</span><span class="o">.</span><span class="n">stdout</span><span class="o">.</span><span class="n">flush</span><span class="p">()</span>
+        <span class="n">lib</span><span class="o">.</span><span class="n">my_print</span><span class="p">()</span>
+        <span class="n">os</span><span class="o">.</span><span class="n">_exit</span><span class="p">(</span><span class="mi">0</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">os</span><span class="o">.</span><span class="n">waitpid</span><span class="p">(</span><span class="n">pid</span><span class="p">,</span> <span class="mi">0</span><span class="p">)[</span><span class="mi">1</span><span class="p">]</span>
+
+<span class="k">assert</span> <span class="n">runTest</span><span class="p">(</span><span class="k">lambda</span> <span class="n">m</span><span class="p">:</span> <span class="nb">print</span><span class="p">(</span><span class="s1">&#39;Python: my_count &#39;</span><span class="p">,</span> <span class="n">m</span><span class="o">.</span><span class="n">my_count</span><span class="p">,</span> <span class="s1">&#39;</span><span class="se">\n</span><span class="s1">Python: my_energy&#39;</span><span class="p">,</span> <span class="n">m</span><span class="o">.</span><span class="n">my_energy</span><span class="p">))</span> <span class="o">==</span> <span class="mi">0</span>
+<span class="k">assert</span> <span class="n">runTest</span><span class="p">(</span><span class="k">lambda</span> <span class="n">m</span><span class="p">:</span> <span class="nb">setattr</span><span class="p">(</span><span class="n">m</span><span class="p">,</span> <span class="s1">&#39;my_count&#39;</span><span class="p">,</span> <span class="mi">4</span><span class="p">))</span> <span class="o">==</span> <span class="mi">0</span>
+</code></pre></div>
+
+<p>With gfortran 13.3.0, Flang 22.1.8, ifx 2026.2.1, and nvfortran 26.11, it printed:</p>
+<div class="highlight"><pre><span></span><code>Python: my_count  3
+Python: my_energy -1.5
+Fortran: my_count  3
+Fortran: my_energy  -1.5000000000000000E+00
+Fortran: my_count  4
+Fortran: my_energy  -1.5000000000000000E+00
+</code></pre></div>
+
+<p>In the first child, Python reads the values that Fortran prints. In the second, the write changes <code>my_count</code>, and <code>my_energy</code> keeps its value. <code>runTest</code> returns the exit status of the child, which is not 0 when the child crashed. Compare the numbers in the <code>Python:</code> lines with those in the <code>Fortran:</code> lines in a script, so that a wrong value stops the check.</p>
 <h2 id="part-3-shared-reference">Part 3 — Shared reference</h2>
 <h3 id="31-error-handling-and-diagnostics">3.1 Error handling and diagnostics</h3>
 <p><strong>Python-to-Fortran errors</strong></p>
 <ul>
-<li><em>Fortran side:</em> Passing a key that does not exist terminates the process with an error message for the scalar getters and the callback getter (Fortran has no exception mechanism), but crashes it without a message for the array getters, <code>getPyPtr</code>, every setter, <code>enquireShape</code>, and <code>enquireType</code>. The callback getter also terminates the process when the value of the key is not a function. This inconsistent behaviour will be improved in a future version.</li>
-<li><em>Python side:</em> <code>py2f()</code> skips an entry of an unsupported type in <code>_kwargs</code> and reports it on stdout only with <code>debug &gt; 2</code> (not for nested objects).</li>
+<li><em>Fortran side:</em> Passing a key that does not exist terminates the process with an error message and exit status 231 for the scalar getters and the callback getter (Fortran has no exception mechanism), but crashes it without a message for the array getters, <code>getPyPtr</code>, every setter, <code>enquireShape</code>, and <code>enquireType</code>. On an object whose <code>_kwargs</code> is empty the outcome depends on the compiler. Only <code>enquireKey</code> returns normally for a missing key. The callback getter also terminates the process when the value of the key is not a function. This inconsistent behaviour will be improved in a future version.</li>
+<li><em>Python side:</em> <code>py2f()</code> skips an entry of an unsupported type in <code>_kwargs</code> and reports it on stdout only with <code>debug &gt; 2</code> (not for nested objects). It skips an entry whose property getter raises <code>KeyError</code> or <code>TypeError</code> in the same way, with a warning that names the type as the cause, while any other exception from a getter propagates out of <code>py2f()</code>.</li>
 </ul>
 <p><strong>Fortran-to-Python errors</strong></p>
 <ul>
-<li><em>Python side:</em> <code>DL_DL</code> raises <code>RuntimeError</code> when a symbol is not found.</li>
+<li><em>Python side:</em> A read or a write that DL_PY2F does not support raises <code>RuntimeError</code> with a message that begins with <code>&gt;&gt;&gt; DL_PY2F ERROR:</code>, e.g., for a name that the module does not have, a kind without a <code>ctypes</code> type, an index out of bounds, an array of another shape, an integer outside the range of its kind, or a write to a parameter. For a name that the module does not have, the exception is also an <code>AttributeError</code>, so <code>hasattr()</code> returns <code>False</code> and <code>getattr()</code> with a default returns the default. A write into a read-only NumPy view raises <code>ValueError</code>. <code>None</code> is not an error: it is the value of an unallocated variable or a disassociated pointer. <code>parseModule</code> raises <code>RuntimeError</code> for a file that it cannot parse, while <code>parseAllModules</code> prints a warning and goes on (see <a href="#24-api-reference">section 2.4</a>).</li>
 </ul>
 <p><strong>Diagnostic tools</strong></p>
 <ul>
+<li>Use <code>enquireKey</code> before <code>%get</code> or <code>%set</code> on any key that may be absent (Python-to-Fortran path).</li>
 <li>Use <code>dictType%keys()</code> to list all stored keys (Python-to-Fortran path).</li>
-<li>Use <code>enquireShape</code> to confirm array dimensions before calling <code>get</code> (Python-to-Fortran path).</li>
+<li>Use <code>enquireShape</code> and <code>enquireType</code> to confirm the dimensions and the type of an array before Fortran writes into it, as in <a href="#11-getting-started">section 1.1</a> (Python-to-Fortran path).</li>
 <li>Use <code>enquireType</code> to inspect the stored type string; note that int32 array types are not detected (Python-to-Fortran path).</li>
 <li>Set <code>debug &gt; 2</code> in <code>py2f()</code> to trace the conversion process (Python-to-Fortran path).</li>
+<li>Set <code>debug &gt; 0</code> in <code>py2f()</code> to print the traceback when a callback fails (<a href="#lifetime-and-error-handling">section 1.3</a>).</li>
+<li>Build DL_PY2F with gfortran, <code>-DCMAKE_BUILD_TYPE=Debug</code>, and <code>-DCMAKE_Fortran_FLAGS=-fcheck=all</code> when a crash without a message may come from a missing key. On an object with a non-empty <code>_kwargs</code>, such a build stops at a missing key with "Fortran runtime error: Pointer actual argument 'metaobj' is not associated" and exit status 2, where the Release build crashes without a message (Python-to-Fortran path).</li>
+<li>Use <code>dl.symbols</code> and <code>dl.searchSymbol</code> to list the symbols of a library, and <code>dl.parseModule(..., debug=True)</code> to print what DL_PY2F parsed from a module file of gfortran or nvfortran (Fortran-to-Python path).</li>
+<li>Check reads and writes against values that Fortran prints, as in <a href="#25-verifying-fortran-to-python-reads">section 2.5</a> (Fortran-to-Python path).</li>
 </ul>
 <h3 id="32-compatibility-and-limitations">3.2 Compatibility and limitations</h3>
 <p><strong>Compiler support</strong></p>
@@ -1585,13 +1818,13 @@ Attributes that live only on the Python side. When <code>_internals</code> is li
 <tr>
 <td>Fortran-to-Python</td>
 <td>Yes</td>
-<td>Yes</td>
+<td>ifx</td>
 <td>Yes</td>
 <td>Yes</td>
 </tr>
 </tbody>
 </table>
-<p>The Fortran-to-Python path supports <code>.mod</code> files generated by all four compiler families.</p>
+<p>The Fortran-to-Python path reads the <code>.mod</code> files of gfortran, ifx, Flang, and nvfortran in the versions that <a href="#fortran-to-python-tests">Fortran-to-Python tests</a> lists. It was not tested with ifort. No test used GPU offload: the tests with nvfortran ran on the CPU.</p>
 <p><strong>Toolchain and dependency requirements</strong></p>
 <table>
 <thead>
@@ -1650,18 +1883,37 @@ See <a href="#getting-dl_py2f">Getting DL_PY2F</a> for instructions on installin
 <p><strong>Runtime requirements</strong></p>
 <ul>
 <li>NumPy ≥ 1.21.5. Older versions may lack the <code>__array_interface__</code> fields needed for zero‑copy. Zero‑copy is a best‑effort feature.</li>
-<li>MPI: DL_PY2F itself never calls <code>MPI_Init</code> or <code>MPI_Finalize</code>; see <a href="#33-mpi-multi-instance-usage">section 3.3</a>.</li>
+<li>MPI: DL_PY2F itself never calls <code>MPI_Init</code> or <code>MPI_Finalize</code>; see <a href="#33-mpi--multi-instance-usage">section 3.3</a>.</li>
 </ul>
 <p><strong>Known limitations</strong></p>
 <ul>
 <li><strong>Character arrays.</strong> Due to 8-byte alignment, only the first character of each element in a <code>numpy.S</code> array reaches Fortran. 2D character arrays are not supported.</li>
 <li><strong>int32 partially tested.</strong> The int32 paths remain functional but receive less testing than int64. Prefer int64 for new code.</li>
 <li><strong>Not thread‑safe.</strong> The internal data structures (e.g., the <code>dictType</code> linked list on the Fortran side, the struct cache on the Python side) have no locking. If multiple threads access the same <code>dictType</code> handle or call <code>py2f()</code> concurrently, data corruption or crashes can occur. All access to shared handles must be serialised by the application developer. This is a common limitation of Fortran data structures in general, as the language has no built-in concurrency primitives such as mutexes.</li>
-<li><strong>Callback exceptions.</strong> If a Python exception is raised inside a callback, it must be caught within the callback itself. An uncaught exception cannot propagate back through Fortran: ctypes prints it to stderr and Fortran receives an undefined return value.</li>
-<li><strong>Complex types.</strong> Supported on the Fortran-to-Python path via struct wrappers (<code>c_complex4</code>, <code>c_complex8</code>). Complex arrays are not yet supported on the Python-to-Fortran path but will be added in a future version.</li>
-<li><strong>Unknown dtypes.</strong> Record and void dtypes (structured arrays) are mapped to <code>REAL(8)</code> views; other unrecognised dtypes cause the field to be skipped with a warning.</li>
+<li><strong>Callback exceptions.</strong> A Python exception raised inside a callback cannot propagate back through Fortran. Fortran receives -1 or NaN instead and must check it (<a href="#lifetime-and-error-handling">section 1.3</a>).</li>
+<li><strong>Complex types.</strong> Supported on the Fortran-to-Python path. Complex arrays are not yet supported on the Python-to-Fortran path but will be added in a future version.</li>
+<li><strong>Unknown dtypes.</strong> Structured arrays are unpacked per field (see <a href="#16-data-model">section 1.6</a>). <code>float32</code> and <code>bool</code> arrays do not reach Fortran, and a dtype that <code>py2f()</code> does not convert, e.g., <code>complex128</code>, makes <code>py2f()</code> raise <code>TypeError</code>.</li>
 <li><strong>Strided views.</strong> <code>py2f()</code> passes the raw memory address without checking strides. Non‑contiguous NumPy views will produce incorrect data on the Fortran side; ensure arrays are contiguous before calling <code>py2f()</code>.</li>
-<li><strong>Scalar getter leak.</strong> <code>getChar</code> and <code>getCCharArray</code> leak one 255-character copy per call, and <code>getCLogical</code> leaks one <code>logical(c_bool)</code> copy per call. The other scalar getters do not leak.</li>
+<li><strong>Scalar getter leak.</strong> <code>getChar</code> and <code>getCCharArray</code> leak up to 295 bytes per call, and <code>getCLogical</code> leaks up to 41 bytes per call. The other scalar getters do not leak. Read these values once, outside any loop.</li>
+</ul>
+<h4 id="fortran-to-python-tests">Fortran-to-Python tests</h4>
+<p>The Fortran-to-Python path of this version was tested on x86-64 Linux with gfortran 13.3.0, Flang 22.1.8, ifx 2026.2.1, and nvfortran 26.11, each at <code>-O0</code> and <code>-O2</code> with default and 8-byte default integers, and at <code>-O2</code> with and without <code>-g</code>. Each build held 296 module variables, parameters, and members of derived types. Python read each of them by attribute and with <code>getValue</code> and wrote the variables by assignment and in place, each test in its own child process, as in <a href="#25-verifying-fortran-to-python-reads">section 2.5</a>. Every read gave the value that Fortran printed, with logical arrays as integer views, and no write changed another variable or crashed. The builds with and without <code>-g</code> gave the same results. The tests covered:</p>
+<ul>
+<li>scalars of <code>integer</code> kinds 1, 2, 4, and 8, <code>real</code> kinds 4 and 8, <code>complex</code> kinds 4 and 8, <code>logical</code> kinds 1, 2, 4, and 8, the default kinds, and <code>character</code> of lengths 1, 8, and 16</li>
+<li>arrays of rank 1 to 3 of <code>integer</code> kinds 1, 4, and 8, <code>real</code> kinds 4 and 8, <code>complex</code> kind 8, <code>logical</code> kinds 1 and 4, the default kinds, and <code>character</code> of length 16, some with lower bounds other than 1</li>
+<li>variables with and without initial values, with the <code>target</code>, <code>protected</code>, <code>bind(c)</code>, <code>allocatable</code> (allocated and unallocated), or <code>pointer</code> (associated and null) attribute, and parameters</li>
+<li>derived types with scalar, array, and nested members, arrays of a derived type of rank 1 and 2, allocatable arrays of a derived type, and pointers to a derived type</li>
+<li>names that are part of other names, e.g., <code>x</code> and <code>max_x</code>, and modules whose default access is <code>private</code></li>
+</ul>
+<p>The same tests passed with NumPy 1.26.4 to 2.5.5 and Python 3.9.25, 3.11.15, 3.12.13, and 3.14.4, on a gfortran 15.2.0 build and on the gfortran, Flang, and ifx builds above at <code>-O2</code>. Python 3.13 was not tested. The <a href="https://github.com/stfc/dl_py2f-example">example</a> passed its Fortran-to-Python checks with all four compilers.</p>
+<p>Version 1.4.2 reads wrong values and writes into neighbouring variables without an error, or crashes, for many of these entities with all four compilers, and fails to read derived types with Python 3.14. Check the reads of an application with each new compiler release, as <a href="#25-verifying-fortran-to-python-reads">section 2.5</a> describes.</p>
+<h4 id="toolchain-notes">Toolchain notes</h4>
+<ul>
+<li><strong>Existing code.</strong> DL_PY2F works with the compilers above, while an application can use only those that also build its existing Fortran code and the dependencies bundled with it. For example, nvfortran 26.1 and 26.11 stopped with an internal compiler error on one source file of a code tested with DL_PY2F, and nvfortran 26.1 rejected one of these dependencies. Turn off optional dependencies where possible, and list the compilers that still fail as unsupported.</li>
+<li><strong>Compiler wrappers.</strong> A compiler wrapper can add options to every compilation and every link. On Ubuntu 24.04, <code>mpifort.mpich</code> and <code>mpicc.mpich</code> add <code>-Wl,-Bsymbolic-functions</code> and <code>-flto=auto</code>, and <code>mpifort.mpich</code> also adds <code>-O2</code>, <code>-fallow-argument-mismatch</code>, and <code>-fallow-invalid-boz</code>. <code>MPICH_FC</code> replaces the compiler but keeps the gfortran options of the distribution, some of which Flang rejects. Print the final command line with <code>$ mpifort -show</code> and check the options that the wrapper adds, in particular when one shared library calls a routine in another (<a href="#36-calling-python-from-inside-an-existing-fortran-library">section 3.6</a>).</li>
+<li><strong>Intel MPI and CMake.</strong> The FindMPI module of CMake 3.28 looks for <code>mpiifort</code>, <code>mpiicc</code>, and <code>mpiicpc</code>, which call <code>ifort</code>, <code>icc</code>, and <code>icpc</code> unless <code>I_MPI_F90</code>, <code>I_MPI_CC</code>, and <code>I_MPI_CXX</code> are set, while oneAPI 2026 ships only <code>ifx</code>, <code>icx</code>, and <code>icpx</code>. Name the wrapper (<code>-DMPI_Fortran_COMPILER=mpiifx</code>) and set <code>I_MPI_F90=ifx</code>, <code>I_MPI_CC=icx</code>, and <code>I_MPI_CXX=icpx</code>, or use a CMake whose FindMPI lists <code>mpiifx</code> first, such as CMake 4.2.</li>
+<li><strong>OpenMP with LLVM.</strong> The OpenMP runtime of Flang is a separate package that must match the compiler version, e.g., <code>libomp-22-dev</code> for Flang 22, and FindOpenMP fails without it. Pass the compiler option for OpenMP to the link of every shared library that uses OpenMP, e.g., through <code>CMAKE_SHARED_LINKER_FLAGS</code>, as such a library otherwise fails to load under LLVM with an undefined <code>__kmpc_*</code> symbol.</li>
+<li><strong>nvfortran and <code>class(*)</code> pointer components.</strong> nvfortran 26.1 and 26.11 stop with the internal compiler error "symbol array$sd is an inconsistent array descriptor" on <code>x%array =&gt; null()</code> for a component <code>class(*), pointer :: array(:)</code>. <code>nullify(x%array)</code> compiles.</li>
 </ul>
 <h3 id="33-mpi-multi-instance-usage">3.3 MPI / multi-instance usage</h3>
 <p>DL_PY2F itself does not call <code>MPI_Init</code> or <code>MPI_Finalize</code>, nor does it manage MPI communicators. MPI lifecycle and communicator management are entirely the application developer's responsibility. Two patterns are supported, and the choice between them depends on the trade-off between simplicity and memory efficiency.</p>
@@ -1682,9 +1934,18 @@ See <a href="#getting-dl_py2f">Getting DL_PY2F</a> for instructions on installin
 <span class="w">    </span><span class="k">type</span><span class="p">(</span><span class="n">dictType</span><span class="p">),</span><span class="w"> </span><span class="k">pointer</span><span class="w">             </span><span class="kd">::</span><span class="w"> </span><span class="n">PyObj</span>
 <span class="w">    </span><span class="kt">real</span><span class="p">(</span><span class="nb">kind</span><span class="o">=</span><span class="mi">8</span><span class="p">)</span><span class="w">  </span><span class="p">,</span><span class="w"> </span><span class="k">pointer</span><span class="w">             </span><span class="kd">::</span><span class="w"> </span><span class="n">forces</span><span class="p">(:,:)</span>
 <span class="w">    </span><span class="kt">integer</span><span class="w">                             </span><span class="kd">::</span><span class="w"> </span><span class="n">ierror</span>
+<span class="w">    </span><span class="kt">logical</span><span class="w">                             </span><span class="kd">::</span><span class="w"> </span><span class="n">initialised</span><span class="p">,</span><span class="w"> </span><span class="n">finalised</span>
 
-<span class="w">    </span><span class="c">! initialise MPI</span>
-<span class="w">    </span><span class="k">call </span><span class="n">MPI_INIT</span><span class="p">(</span><span class="n">ierror</span><span class="p">)</span>
+<span class="w">    </span><span class="c">! stop once MPI has been finalised</span>
+<span class="w">    </span><span class="k">call </span><span class="n">MPI_FINALIZED</span><span class="p">(</span><span class="n">finalised</span><span class="p">,</span><span class="w"> </span><span class="n">ierror</span><span class="p">)</span>
+<span class="w">    </span><span class="k">if</span><span class="p">(</span><span class="n">finalised</span><span class="p">)</span><span class="w"> </span><span class="k">then</span>
+<span class="k">        </span><span class="n">interface_app</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">1</span>
+<span class="w">        </span><span class="k">return</span>
+<span class="k">    endif</span>
+
+<span class="w">    </span><span class="c">! initialise MPI on the first call only</span>
+<span class="w">    </span><span class="k">call </span><span class="n">MPI_INITIALIZED</span><span class="p">(</span><span class="n">initialised</span><span class="p">,</span><span class="w"> </span><span class="n">ierror</span><span class="p">)</span>
+<span class="w">    </span><span class="k">if</span><span class="p">(.</span><span class="nb">not</span><span class="p">.</span><span class="n">initialised</span><span class="p">)</span><span class="w"> </span><span class="k">call </span><span class="n">MPI_INIT</span><span class="p">(</span><span class="n">ierror</span><span class="p">)</span>
 
 <span class="w">    </span><span class="c">! convert handle and alias forces array</span>
 <span class="w">    </span><span class="k">allocate</span><span class="p">(</span><span class="n">PyObj</span><span class="p">,</span><span class="w"> </span><span class="n">source</span><span class="o">=</span><span class="n">ptr2dict</span><span class="p">(</span><span class="n">objPtr</span><span class="p">))</span>
@@ -1697,13 +1958,31 @@ See <a href="#getting-dl_py2f">Getting DL_PY2F</a> for instructions on installin
 <span class="w">    </span><span class="k">deallocate</span><span class="p">(</span><span class="n">PyObj</span><span class="p">)</span>
 <span class="w">    </span><span class="k">nullify</span><span class="p">(</span><span class="n">forces</span><span class="p">)</span>
 
-<span class="w">    </span><span class="k">call </span><span class="n">MPI_FINALIZE</span><span class="p">(</span><span class="n">ierror</span><span class="p">)</span>
 <span class="w">    </span><span class="n">interface_app</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">0</span>
 
 <span class="k">endfunction </span><span class="n">interface_app</span>
+
+<span class="kt">integer</span><span class="p">(</span><span class="kt">c_int</span><span class="p">)</span><span class="w"> </span><span class="k">function </span><span class="n">finalise_app</span><span class="p">()</span><span class="w"> </span><span class="k">bind</span><span class="p">(</span><span class="n">c</span><span class="p">)</span>
+
+<span class="w">    </span><span class="k">use </span><span class="nb">iso_c_binding</span>
+<span class="nb">    </span><span class="k">use </span><span class="n">mpi</span>
+
+<span class="w">    </span><span class="kt">integer</span><span class="w"> </span><span class="kd">::</span><span class="w"> </span><span class="n">ierror</span>
+<span class="w">    </span><span class="kt">logical</span><span class="w"> </span><span class="kd">::</span><span class="w"> </span><span class="n">initialised</span><span class="p">,</span><span class="w"> </span><span class="n">finalised</span>
+
+<span class="w">    </span><span class="k">call </span><span class="n">MPI_INITIALIZED</span><span class="p">(</span><span class="n">initialised</span><span class="p">,</span><span class="w"> </span><span class="n">ierror</span><span class="p">)</span>
+<span class="w">    </span><span class="k">call </span><span class="n">MPI_FINALIZED</span><span class="p">(</span><span class="n">finalised</span><span class="p">,</span><span class="w"> </span><span class="n">ierror</span><span class="p">)</span>
+<span class="w">    </span><span class="k">if</span><span class="p">(</span><span class="n">initialised</span><span class="w"> </span><span class="p">.</span><span class="nb">and</span><span class="p">.</span><span class="w"> </span><span class="p">.</span><span class="nb">not</span><span class="p">.</span><span class="n">finalised</span><span class="p">)</span><span class="w"> </span><span class="k">call </span><span class="n">MPI_FINALIZE</span><span class="p">(</span><span class="n">ierror</span><span class="p">)</span>
+<span class="w">    </span><span class="n">finalise_app</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">0</span>
+
+<span class="k">endfunction </span><span class="n">finalise_app</span>
 </code></pre></div>
 
-<p>Each rank has its own independent <code>py2f()</code> handle and <code>dictType</code>. In this example <code>MPI_INIT</code> and <code>MPI_FINALIZE</code> are placed inside the interface function for simplicity, but they can equally be handled elsewhere (e.g., via <code>mpi4py</code> on the Python side, or in the existing Fortran codebase). Cross-rank communication is handled via standard MPI calls as usual.</p>
+<p>Each rank has its own independent <code>py2f()</code> handle and <code>dictType</code>. In this example the interface function initialises MPI on its first call and returns an error once MPI has been finalised, as MPI cannot start again in one process. Python calls <code>finalise_app()</code> once at the end of the run, as the code that calls <code>MPI_Init</code> must also call <code>MPI_Finalize</code>. MPI can equally be initialised elsewhere, e.g., via <code>mpi4py</code> on the Python side or in the existing Fortran codebase, and DL_PY2F itself needs no <code>mpi4py</code>. Cross-rank communication is handled via standard MPI calls as usual:</p>
+<ul>
+<li>Every rank runs its own callback. When the callback writes files or keeps state, let it do so on rank 0 only, and broadcast its results to the other ranks.</li>
+<li>When each rank runs its own Python code, e.g., an optimiser, broadcast the inputs before each calculation and the results after it, as the values on different ranks can differ in the last digits.</li>
+</ul>
 <h4 id="model-b-single-python-interpreter-with-mpi-distribution">Model B — single Python interpreter with MPI distribution</h4>
 <p>In this model only rank 0 runs the Python interpreter. A compiled binary (<code>app.x</code>) embeds the Python interpreter on rank 0 and runs a pure MPI replica loop on all other ranks. The key mechanism is a C function-pointer broadcast: rank 0 registers a Fortran wrapper function via <code>c_funloc</code>, stores the pointer in a C-level global, and broadcasts it to all ranks so that every rank enters the same Fortran wrapper simultaneously.</p>
 <p>This saves memory because Python runs on only one rank. This model also extends to support taskfarming parallelism, where each workgroup has its own Python interpreter and MPI ranks, as used in ChemShell. The trade-off is that the developer must coordinate the broadcast explicitly: never call the wrapper directly on rank 0 without broadcasting first, and if multiple wrappers are needed, a more elaborate dispatch mechanism is required (e.g., a registry mapping task IDs to function pointers, as used in ChemShell). Launch with:</p>
@@ -1878,6 +2157,9 @@ See <a href="#getting-dl_py2f">Getting DL_PY2F</a> for instructions on installin
 <ul>
 <li><strong>Multiple wrappers.</strong> For more complex scenarios involving multiple applications or repeated invocations, a more elaborate coordination mechanism is needed. For example, ChemShell uses a linked-list registry mapping application IDs to function pointers, broadcasts the task ID instead of the pointer itself, keeps the replica loop running indefinitely, and provides an explicit exit signal to terminate it.</li>
 <li><strong>MPI lifecycle.</strong> DL_PY2F does not virtualise MPI communicators, nor does it call <code>MPI_Init</code> or <code>MPI_Finalize</code>. The timing of handle creation and destruction is entirely the application's responsibility.</li>
+<li><strong>Existing code that finalises MPI.</strong> One process can then run the existing code only once. Initialise the code once, calculate many times, and finalise at exit, e.g., with one instance kept in a Python object. Tests with Open MPI, MPICH, and Intel MPI, through <code>mpif.h</code>, <code>use mpi</code>, and <code>use mpi_f08</code>, passed with an interface library that defined the Fortran symbols <code>mpi_finalize_</code> and <code>mpi_finalize_f08_</code> as routines that only set <code>ierror</code> to 0. With only the C symbol <code>MPI_Finalize</code> defined, they failed with Open MPI and with <code>mpi_f08</code>. In these tests the interface library was loaded before the existing library and the Fortran library of MPI, and the run ended with one call to <code>PMPI_Finalize</code>. The replacement applies to every library loaded later. The existing code may also set a flag at its first initialisation and skip every later one. MPICH stopped with "Too many communicators" in a test whose code set communicators to null at each finalisation without freeing them. The lasting fix is a change to the existing code.</li>
+<li><strong>MPICH on Ubuntu 24.04.</strong> <code>mpirun.mpich -n 2</code> starts two processes in which <code>MPI_Comm_size</code> returns 1, without an error. Run MPICH programs with the <code>mpirun</code> of Open MPI there, and print the number of ranks at start to compare it with the number given to <code>mpirun</code>.</li>
+<li><strong>MPI module files.</strong> A Fortran module file, e.g., <code>mpi.mod</code>, can be read only by the compiler that wrote it. Use <code>include 'mpif.h'</code> or an MPI built with the same compiler. Flang 22 rejects the <code>MPI_SIZEOF</code> interfaces in the Open MPI <code>mpif.h</code> of Ubuntu 24.04, and the FindMPI module of CMake then fails its Fortran test. The MPICH <code>mpif.h</code> has no such interfaces and works with Flang.</li>
 <li><strong>Thread safety.</strong> DL_PY2F contains no locks. When using MPI with multithreading, all access to shared handles must be serialised by the application developer.</li>
 <li><strong>Quick launch.</strong> Model A: <code>mpirun -np 2 python3 user_script.py</code>. Model B: <code>mpirun -np 2 app.x user_script.py</code>. Note that the <code>main.c</code> example above passes <code>argv[1]</code> directly to <code>PyRun_SimpleFile</code>; in production, the developer should add proper command-line argument handling.</li>
 </ul>
@@ -1885,9 +2167,9 @@ See <a href="#getting-dl_py2f">Getting DL_PY2F</a> for instructions on installin
 <p><strong>Python-to-Fortran pitfalls</strong></p>
 <ul>
 <li>Aliased arrays fetched with <code>readonly=.false.</code> must never be <code>deallocate</code>d on the Fortran side; use <code>nullify</code> only. See <a href="#17-memory-ownership">section 1.7</a> for the full ownership matrix.</li>
-<li>When using <code>py2f</code>, ensure <code>_kwargs</code> entries use supported types (see <a href="#16-data-model">section 1.6</a>). Unsupported types are silently skipped.</li>
+<li>When using <code>py2f</code>, ensure <code>_kwargs</code> entries use supported types (see <a href="#16-data-model">section 1.6</a>). Unsupported types are skipped and reported only with <code>debug &gt; 2</code>, and Fortran then does not find the key. Run <code>py2f(obj, debug=3)</code> once during development.</li>
 <li>Scalars (<code>int</code>, <code>float</code>, <code>bool</code>) in <code>_kwargs</code> are immutable and cannot be written back from Fortran. Use a one-element array instead for any value that Fortran needs to modify (see <a href="#14-advanced-class-features">section 1.4</a>).</li>
-<li>With nvfortran, integer and real arrays retrieved via <code>%get</code> with the default <code>readonly=.false.</code> may produce corrupt data due to a compiler bug with non-contiguous pointer arrays. The workaround is to use <code>readonly=.true.</code> (safe mode) and then <code>%set</code> to write changes back. Use the C preprocessor <code>#ifdef __NVCOMPILER</code> guard to apply this selectively:</li>
+<li>When the calling Fortran code is compiled with nvfortran 26.1 at <code>-O2</code> or <code>-O3</code>, or with nvfortran 26.11 at <code>-O2</code>, the only level tested with it, <code>%get</code> with the default <code>readonly=.false.</code> returns wrong data and corrupts memory for a field of a NumPy structured array, e.g., a field of <code>_mega</code>. With 26.1, <code>-O0</code> and <code>-O1</code> work, contiguous arrays are not affected, and the optimisation level of DL_PY2F does not matter. The workaround is to use <code>readonly=.true.</code> (safe mode) for such fields and then <code>%set</code> to write changes back. Use the C preprocessor <code>#ifdef __NVCOMPILER</code> guard to apply this selectively:</li>
 </ul>
 <div class="highlight"><pre><span></span><code><span class="cp">#ifdef __NVCOMPILER</span>
 <span class="c">! nvfortran workaround: force a copy with readonly=.true.</span>
@@ -1902,13 +2184,24 @@ See <a href="#getting-dl_py2f">Getting DL_PY2F</a> for instructions on installin
 <span class="cp">#endif</span>
 </code></pre></div>
 
+<ul>
+<li>A <code>.f90</code> file with such a guard is preprocessed only with <code>-cpp</code> (gfortran), <code>-fpp</code> (ifx), or <code>-Mpreprocess</code> (nvfortran). Flang evaluates the guard without an option, but defines macros such as <code>__flang__</code> only with <code>-cpp</code>. An <code>if()</code> on <code>CMAKE_Fortran_COMPILER_ID</code> in CMake must test the IDs that current compilers report: <code>GNU</code>, <code>LLVMFlang</code> (Flang), <code>IntelLLVM</code> (ifx), and <code>NVHPC</code> (nvfortran).</li>
+</ul>
 <p><strong>Fortran-to-Python pitfalls</strong></p>
 <ul>
 <li>On the Fortran-to-Python path, <code>DL_DT</code> proxies are cached; dropping all Python references invalidates the cache entry, not the Fortran memory.</li>
+<li>Give <code>moddir</code> only the module files of the build whose library Python loads, and create the <code>DL_DL</code> object once (see <a href="#23-initialisation-and-teardown">section 2.3</a>).</li>
+<li>Check every module variable that the application reads or writes, and repeat the check for each compiler and each set of compiler options (see <a href="#25-verifying-fortran-to-python-reads">section 2.5</a>).</li>
+<li>Spell the members of a <code>DL_DT</code> in lower case.</li>
+<li>With <code>module</code>, <code>getValue</code> ignores <code>ctype</code> and <code>shape</code> for a name in the module file. Without <code>module</code>, it takes <code>shape</code> in Fortran order (see <a href="#24-api-reference">section 2.4</a>).</li>
+<li>Check with <code>nm -D</code> that only one of the loaded libraries defines each module variable that Python reads. With a second definition, a library can use its own copy, and Python can read a copy that the Fortran code does not use. A second definition comes from a module compiled into two libraries, and with ifx it has also appeared as a weak (<code>V</code>) definition in a library that only uses the module.</li>
+<li>A linker version script that exports only the entry points of a library hides its module variables from <code>DL_DL</code>, which then raises an exception for each of them.</li>
 </ul>
 <p><strong>General</strong></p>
 <ul>
-<li>Always keep the owning Python object alive for as long as any Fortran pointer, callback, or aliased array may be used. DL_PY2F does not extend lifetimes.</li>
+<li>Keep the object that <code>py2f()</code> returns alive for as long as Fortran may call a callback, and the NumPy arrays that Fortran aliases alive for as long as Fortran uses them (see <a href="#lifetime-and-error-handling">section 1.3</a>). DL_PY2F does not extend lifetimes.</li>
+<li>Flush unit 6 in Fortran before every call into Python, and flush stdout in Python before a callback returns a failure or calls <code>os._exit</code> (see <a href="#lifetime-and-error-handling">section 1.3</a>).</li>
+<li>When a Python framework calls the existing code through a calculator object, compare on every call the structure in the framework with what the code read at start-up, e.g., the species and the cell, as the framework may store a new structure before it calls the calculator and then report no change. When the code appends every run to one output file, parse only the latest block.</li>
 <li>If the existing Fortran codebase has memory leaks, they will accumulate on every call to the interface function. This is not a DL_PY2F issue, but it can become critical in applications that call the interface many times (e.g., molecular dynamics), especially under MPI where each rank leaks independently.</li>
 <li>A single process can use DL_PY2F with multiple Fortran shared libraries simultaneously (e.g., multiple <code>DL_DL</code> instances or multiple <code>py2f()</code> handles for different objects), provided the Fortran libraries do not have conflicting symbols.</li>
 </ul>
@@ -1952,10 +2245,11 @@ See <a href="#getting-dl_py2f">Getting DL_PY2F</a> for instructions on installin
 </ul>
 <h4 id="fileutils-file-operations"><code>fileutils</code> — file operations</h4>
 <ul>
-<li><strong><code>archiveFile(filename, dir='.', copy=False, suffix='.OLD')</code></strong> — moves (or copies if <code>copy=True</code>) a file to <code>filename.OLD</code> (or the given suffix). Overwrites the destination silently if it already exists.</li>
+<li><strong><code>archiveFile(filename, dir='.', copy=False, suffix='.OLD', keep_extension=False)</code></strong> — moves (or copies if <code>copy=True</code>) a file, or each file of a list or tuple, to <code>filename.OLD</code> (or the given suffix) in <code>dir</code>. With <code>keep_extension=True</code> the suffix goes before the extension, e.g., <code>out.OLD.log</code>. Overwrites the destination silently if it already exists.</li>
 <li><strong><code>archiveDir(dirname, suffix='.OLD', mkdir=True)</code></strong> — moves a directory to <code>dirname.OLD</code>. Overwrites the destination silently if it already exists. If <code>mkdir=True</code>, recreates the original directory after moving.</li>
-<li><strong><code>file2text(filename, case='input')</code></strong> — reads a file and returns its contents as a string, optionally converting case.</li>
-<li><strong><code>getChoppedMasks(filename, section_key)</code></strong> — extracts named sections from a text file delimited by <code>section_key</code> markers.</li>
+<li><strong><code>prependDir(dirname, filenames)</code></strong> — joins <code>dirname</code> to a file name, or to each file name of a list or tuple, and returns the result of the same type.</li>
+<li><strong><code>file2text(filename, case='input', error_return='', preceding_newline=False, trailing_newline=False, prefix='')</code></strong> — reads the file <code>prefix/filename</code> and returns its contents as a string, optionally converting case and adding a newline at either end. For a missing file it returns <code>filename</code> with the default <code>error_return=''</code>, raises <code>FileNotFoundError</code> with <code>error_return=None</code> or <code>False</code>, and returns <code>error_return</code> otherwise.</li>
+<li><strong><code>getChoppedMasks(filename, section_key, closing_key='', return_start_lines=False)</code></strong> — extracts named sections from a text file delimited by <code>section_key</code> markers. With <code>return_start_lines=True</code> it also returns the line numbers at which the sections start.</li>
 </ul>
 <h4 id="miscutils-miscellaneous-helpers"><code>miscutils</code> — miscellaneous helpers</h4>
 <ul>
@@ -1992,5 +2286,86 @@ See <a href="#getting-dl_py2f">Getting DL_PY2F</a> for instructions on installin
 </ul>
 <h4 id="colours-ansi-terminal-colour-constants"><code>colours</code> — ANSI terminal colour constants</h4>
 <p>Provides named ANSI escape‑sequence constants (e.g., <code>_R</code> for red, <code>_G</code> for green, <code>CLR_</code> for reset) used internally by DL_PY2F for coloured debug output. Application code rarely needs these directly.</p>
+<h3 id="36-calling-python-from-inside-an-existing-fortran-library">3.6 Calling Python from inside an existing Fortran library</h3>
+<p>A Python callback (<a href="#13-callback-functions">section 1.3</a>) can also be called from a routine of the existing Fortran code, e.g., right after the code has computed forces, so that Python can read and change them before the code goes on. The existing code then calls a routine, here <code>my_hook</code>, which is defined in the interface layer and calls the Python function. When the existing code is linked into the interface layer from static archives (<a href="#method-1-from-source-recommended">Option A</a>), the call to <code>my_hook</code> resolves at link time, and the subsections on the layout and the binding do not apply.</p>
+<h4 id="layout-of-the-libraries">Layout of the libraries</h4>
+<p>When the existing code is available only as a shared library (<a href="#method-1-from-source-recommended">Option C</a>), that library must call a routine that is defined in a library that links it. Three shared libraries handle this case:</p>
+<table>
+<thead>
+<tr>
+<th>Library</th>
+<th>Contents</th>
+<th>Links</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>libmy_code.so</code></td>
+<td>The existing code, with calls to <code>my_hook</code> added</td>
+<td><code>libmy_code_placeholder.so</code></td>
+</tr>
+<tr>
+<td><code>libmy_code_placeholder.so</code></td>
+<td>A placeholder <code>my_hook</code> that only prints a message, which lets the existing code and its program build and run without Python</td>
+<td></td>
+</tr>
+<tr>
+<td><code>libmy_app.so</code></td>
+<td>The <code>bind(c)</code> entry points of the interface layer and the real <code>my_hook</code></td>
+<td><code>libmy_code.so</code></td>
+</tr>
+</tbody>
+</table>
+<p>Python loads <code>libmy_app.so</code> only. The dynamic linker then loads <code>libmy_code.so</code> and binds its undefined <code>my_hook</code> to the definition in <code>libmy_app.so</code>, which comes first in the search order. The directory <code>example/hook</code> of <a href="https://github.com/stfc/dl_py2f-example">dl_py2f-example</a> builds these three libraries, and its tests check the binding as described below.</p>
+<h4 id="rules-for-a-correct-binding">Rules for a correct binding</h4>
+<p>A wrong binding gives no error: the placeholder runs, and the program carries on. Each of the following made the placeholder run in tests with gfortran, ifx, Flang, and nvfortran, unless compilers are named:</p>
+<ul>
+<li><code>my_hook</code> moved into a Fortran module, which gives it another symbol name</li>
+<li>a linker version script on <code>libmy_app.so</code> that exports only the entry points</li>
+<li><code>libmy_code.so</code> opened from Python before <code>libmy_app.so</code>, in any mode, or another library that defines <code>my_hook</code> opened first with <code>RTLD_GLOBAL</code></li>
+<li>the placeholder moved into <code>libmy_code.so</code>, linked with <code>-Wl,-Bsymbolic-functions</code></li>
+<li>the placeholder in the same source file as its caller, which ifx, Flang, and nvfortran inline at <code>-O2</code> and above</li>
+<li>link-time optimisation with the placeholder inside <code>libmy_code.so</code> (ifx and Flang)</li>
+</ul>
+<p>Keep <code>my_hook</code> an external procedure outside any module, keep the placeholder in a separate library, and keep the message that the placeholder prints, as this message is the only sign at run time that the wrong routine ran. Open <code>libmy_app.so</code> first, and never open <code>libmy_code.so</code> from Python before it, not even to list its symbols. Python may open <code>libmy_app.so</code> with <code>RTLD_LOCAL</code> or <code>RTLD_GLOBAL</code>. The binding is made when a library is first opened, as ctypes opens every library with <code>RTLD_NOW</code>. With the placeholder in a separate library, the real <code>my_hook</code> still ran with all four compilers when <code>libmy_code.so</code> was linked with <code>-Wl,-Bsymbolic</code>. A compiler wrapper can add <code>-flto=auto</code> to every link (see <a href="#toolchain-notes">Toolchain notes</a>), and link-time optimisation was tested only with the placeholder inside <code>libmy_code.so</code>.</p>
+<h4 id="checking-the-binding">Checking the binding</h4>
+<p>Check the binding on every build. On x86-64, for the symbol name <code>my_hook_</code>:</p>
+<ol>
+<li><code>$ nm -D --defined-only libmy_app.so | grep -i my_hook</code> prints <code>T my_hook_</code>.</li>
+<li><code>$ nm -D -u libmy_code.so | grep -i my_hook</code> prints <code>U my_hook_</code>.</li>
+<li><code>$ readelf -rW libmy_code.so | grep -i my_hook</code> prints one <code>R_X86_64_JUMP_SLOT</code> line (<code>R_X86_64_GLOB_DAT</code> with <code>-fno-plt</code>). No line means that the call is bound inside <code>libmy_code.so</code>.</li>
+<li><code>$ readelf -d libmy_app.so | grep NEEDED</code> lists <code>libmy_code.so</code>.</li>
+<li><code>$ LD_DEBUG=bindings LD_DEBUG_OUTPUT=my_ld_debug python3 user_script.py</code>, then <code>$ grep my_hook my_ld_debug.*</code> shows one binding from <code>libmy_code.so</code> to <code>libmy_app.so</code>.</li>
+</ol>
+<p>Only the fifth check catches a wrong load order. In tests, count the callbacks against the steps of the existing code, and check that the message of the placeholder never appears.</p>
+<h4 id="declarations-of-the-hook">Declarations of the hook</h4>
+<p>By default no compiler compares the declarations of one external procedure across separate libraries. Declare <code>my_hook</code> identically at its definition, at the placeholder, and at every call site, as a subroutine with explicit arguments, and give each call site an explicit interface:</p>
+<div class="highlight"><pre><span></span><code><span class="k">interface</span>
+<span class="k">    subroutine </span><span class="n">my_hook</span><span class="p">(</span><span class="n">state</span><span class="p">,</span><span class="w"> </span><span class="n">ierror</span><span class="p">)</span>
+<span class="w">        </span><span class="k">use </span><span class="n">my_module</span><span class="p">,</span><span class="w"> </span><span class="k">only</span><span class="p">:</span><span class="w"> </span><span class="n">my_state</span>
+<span class="w">        </span><span class="k">type</span><span class="p">(</span><span class="n">my_state</span><span class="p">),</span><span class="w"> </span><span class="k">intent</span><span class="p">(</span><span class="n">inout</span><span class="p">)</span><span class="w"> </span><span class="kd">::</span><span class="w"> </span><span class="n">state</span>
+<span class="w">        </span><span class="kt">integer</span><span class="w">       </span><span class="p">,</span><span class="w"> </span><span class="k">intent</span><span class="p">(</span><span class="n">out</span><span class="p">)</span><span class="w">   </span><span class="kd">::</span><span class="w"> </span><span class="n">ierror</span>
+<span class="w">    </span><span class="k">endsubroutine </span><span class="n">my_hook</span>
+<span class="k">endinterface</span>
+
+<span class="k">call </span><span class="n">my_hook</span><span class="p">(</span><span class="n">state</span><span class="p">,</span><span class="w"> </span><span class="n">ierror</span><span class="p">)</span>
+<span class="k">if</span><span class="p">(</span><span class="n">ierror</span><span class="w"> </span><span class="o">/=</span><span class="w"> </span><span class="mi">0</span><span class="p">)</span><span class="w"> </span><span class="k">call </span><span class="n">my_abort</span><span class="p">(</span><span class="s1">&#39;The Python callback failed.&#39;</span><span class="p">)</span>
+</code></pre></div>
+
+<p>A function defined in one place and called with <code>call</code> elsewhere worked in tests only because x86-64 returns an integer result in a register, which the caller ignored. With a <code>character</code> or derived-type result, the function wrote its result into the actual arguments, and the runs crashed, or corrupted data and exited with status 0. The placeholder needs the same arguments, as gfortran rejects a call with more arguments than a visible definition has. When the existing code needs the status of the callback, pass it as an argument, as <code>ierror</code> above, and test it at every call site. Build a placeholder whose argument is a derived type of the existing code after the module that defines the type (see <code>OBJECT_DEPENDS</code> in <a href="#method-1-from-source-recommended">Method 1</a>).</p>
+<h4 id="where-to-call-the-hook">Where to call the hook</h4>
+<ul>
+<li>Call the hook right after the existing code has computed what Python may change, and before the code uses the result. If the call is placed earlier, Python receives none of the new data, and the code then overwrites the changes made in Python. If it is placed later, the code has already processed the result, e.g., symmetrised, constrained, and printed it, and does not process the changes made in Python. Put the call also inside any branch that skips the computation and reuses earlier results.</li>
+<li>Start each task of the existing code through the routines that its main program calls. In one test the driver computed the forces before it started the molecular dynamics of the existing code, which then reused these forces at step 0 without calling the hook, and the trajectory had one frame more than there were callbacks.</li>
+<li>The existing code does not call the hook exactly once per step: on some paths it never calls the hook, on some it calls the hook more than once per step, and on some it overwrites the result of the hook afterwards. A callback that stores data by step number must handle repeated and skipped steps, and the documentation of an interface must list the tasks that call its hook.</li>
+</ul>
+<h4 id="data-passed-through-the-hook">Data passed through the hook</h4>
+<p>The existing code may hold per-atom arrays in an order different from that of its input, e.g., grouped by element. Give Python the input order through explicit pack and unpack routines, and include in the tests an input for every way in which the two orders differ, e.g., an input with two element groups. When a routine writes a packed array only into the first group, it overruns that group once a second group exists, and a test input with one group cannot show this. In the tests, compare the values that Python receives with those that the existing code prints in the same run, not with a second run or a reference result, as runs differ in the last digits.</p>
+<h4 id="changes-to-the-existing-code">Changes to the existing code</h4>
+<ul>
+<li>Keep the changes to the existing code as one patch per upstream release, not as copies of whole files, and pin that release, as an unpinned clone can check out a newer default branch for which no patch exists. Let the build apply the patch so that a second build changes nothing: skip the patch when it is already applied, reverse an older version of it when the patch file has changed, and stop with an error when no patch exists for the release that the build uses.</li>
+<li>Once the program of the existing code links the placeholder library, the install rule of the existing code must install that library too, as the installed program otherwise does not start. Run the regression suite of the existing code on the modified tree.</li>
+<li>Build trees carry an absolute <code>RUNPATH</code>. The programs of a renamed or moved build tree do not start, as their libraries are still searched for under the original path, and <code>ldd</code> shows the placeholder library as "not found".</li>
+</ul>
 </body>
 </html>

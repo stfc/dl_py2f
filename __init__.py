@@ -154,12 +154,21 @@ def py2f(obj, debug=0, byref=False):
         fbuff.append((key, POINTER(c_long)))
         initialiser.append(pointer(c_long(foo)))
     def __func2cfunptr(obj, key, foo):
-        from typing import get_type_hints
+        from typing    import get_type_hints
+        from traceback import print_exc
         selectcases = { float: c_double,
                         int  : c_long }
         c_type = selectcases.get(get_type_hints(foo).get('return', int), c_long)
+        def _foo(*args):
+            try:
+                return foo(*args)
+            except BaseException as e:
+                print(f' >>> DL_PY2F ERROR: The Python callback {foo.__name__}() failed with {type(e).__name__}: {e}.', flush=True)
+                if debug > 0:
+                    print_exc()
+                return float('nan') if c_type is c_double else -1
         fbuff.append((key, POINTER(CFUNCTYPE(c_type, c_void_p))))
-        initialiser.append(pointer(CFUNCTYPE(c_type, c_void_p)(foo)))
+        initialiser.append(pointer(CFUNCTYPE(c_type, c_void_p)(_foo)))
     def __str2bytes(obj, key, foo):
         fbuff.append((key, c_char_p))
         initialiser.append(c_char_p((foo + " "*MAXLEN)[:MAXLEN].encode('ascii')))
