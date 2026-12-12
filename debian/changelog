@@ -1,3 +1,22 @@
+dl-py2f (1.4.3-0) noble; urgency=medium
+
+  * Fixed wrong reads and writes of many module variables in the
+    Fortran-to-Python route with gfortran, ifx, Flang, and nvfortran
+  * Made assignments of over-long strings and of integers out of range, and
+    assignments to parameters, raise an error in the Fortran-to-Python route
+  * Made the Fortran-to-Python route look up a symbol in the global scope
+    first, as the dynamic linker does
+  * Fixed the reading of derived types with Python 3.14
+  * Made the first access to a module much faster
+  * Made py2f() catch an exception raised in a Python callback, print an
+    error (and the traceback with debug > 0), and return -1, or NaN for a
+    callback returning float, to Fortran
+  * Corrected and extended the Reference Manual on the Fortran-to-Python
+    route, calling Python from inside an existing Fortran library, the
+    toolchains, etc.
+
+ -- You Lu <you.lu@stfc.ac.uk>  Sat, 12 Dec 2026 15:59:40 +0000
+
 dl-py2f (1.4.2-0) noble; urgency=medium
 
   * Made py2f() raise an error when an object has _fields but no _mega

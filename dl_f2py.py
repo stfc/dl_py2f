@@ -1372,7 +1372,7 @@ class DL_DL(CDLL):
             elif first.startswith('!mod$'):
                 compiler, parser = 'llvm', self._parseModuleLLVM
             else:
-                raise RuntimeError(f' >>> DL_PY2F ERROR: {modpath} is not a module file of gfortran, ifx, Flang or nvfortran.')
+                raise RuntimeError(f' >>> DL_PY2F ERROR: {modpath} is not a module file of gfortran, ifx, Flang, or nvfortran.')
         try:
             mod = parser(modpath, padding=padding, debug=debug)
         except Exception as e:

@@ -152,7 +152,7 @@ span.linenos.special { color: #000000; background-color: #ffffc0; padding-left: 
 .highlight .il { color: #666666 } /* Literal.Number.Integer.Long */</style>
 </head>
 <body>
-<h1 id="dl_py2f-reference-manual-v142">DL_PY2F — Reference Manual (v1.4.2)</h1>
+<h1 id="dl_py2f-reference-manual-v143">DL_PY2F — Reference Manual (v1.4.3)</h1>
 <p><em>11 December 2026</em></p>
 <div class="toc"><h2>Contents</h2>
 <div class="toc">
@@ -1115,7 +1115,7 @@ Attributes that live only on the Python side. When <code>_internals</code> is li
 </code></pre></div>
 
 <h3 id="16-data-model">1.6 Data model</h3>
-<p><code>py2f()</code> converts each entry in <code>_kwargs</code> according to its Python type. The two tables below list all supported types, grouped into Python types and NumPy arrays. The safe choices in 1.4.2 are contiguous NumPy <code>float64</code> and <code>int64</code> arrays of rank 1 or 2, and Python scalars read with the getter that the table gives for their type: a scalar getter applied to another type, e.g., <code>getDouble</code> on a Python <code>int</code>, returns an undefined value without a message.</p>
+<p><code>py2f()</code> converts each entry in <code>_kwargs</code> according to its Python type. The two tables below list all supported types, grouped into Python types and NumPy arrays. The safe choices in 1.4.3 are contiguous NumPy <code>float64</code> and <code>int64</code> arrays of rank 1 or 2, and Python scalars read with the getter that the table gives for their type: a scalar getter applied to another type, e.g., <code>getDouble</code> on a Python <code>int</code>, returns an undefined value without a message.</p>
 <h4 id="python-types">Python types</h4>
 <p>Python scalars and other built-in types are passed by value. They are immutable: changing the Python attribute after <code>py2f()</code> does not update the Fortran side, and Fortran cannot write back to them. To make a value writable from Fortran, use a one-element NumPy array instead (see <a href="#14-advanced-class-features">section 1.4</a>).</p>
 <table>

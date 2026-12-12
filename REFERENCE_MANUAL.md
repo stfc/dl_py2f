@@ -1,4 +1,4 @@
-# DL_PY2F — Reference Manual (v1.4.2)
+# DL_PY2F — Reference Manual (v1.4.3)
 
 *11 December 2026*
 
@@ -838,7 +838,7 @@ shp = PyObj%enquireShape('coords')
 
 ### 1.6 Data model
 
-`py2f()` converts each entry in `_kwargs` according to its Python type. The two tables below list all supported types, grouped into Python types and NumPy arrays. The safe choices in 1.4.2 are contiguous NumPy `float64` and `int64` arrays of rank 1 or 2, and Python scalars read with the getter that the table gives for their type: a scalar getter applied to another type, e.g., `getDouble` on a Python `int`, returns an undefined value without a message.
+`py2f()` converts each entry in `_kwargs` according to its Python type. The two tables below list all supported types, grouped into Python types and NumPy arrays. The safe choices in 1.4.3 are contiguous NumPy `float64` and `int64` arrays of rank 1 or 2, and Python scalars read with the getter that the table gives for their type: a scalar getter applied to another type, e.g., `getDouble` on a Python `int`, returns an undefined value without a message.
 
 #### Python types
 
