@@ -951,6 +951,7 @@ class DL_DL(CDLL):
         inst = CDLL.__new__(cls)
         inst.__init__(fullpath_to_lib, mode=mode)
         inst._fullpath_to_lib = fullpath_to_lib
+        inst._global = CDLL(None)
         inst._derived_types = {}
         inst._instances_derived_types = {}
         return inst
@@ -1051,6 +1052,11 @@ class DL_DL(CDLL):
     def getModuleSymbols(self, module):
         symbols_all = self.symbols
         return [ s for s in symbols_all if module.strip().lower() in s.lower() ]
+    def getAddress(self, symbol):
+        try:
+            return addressof(c_byte.in_dll(self._global, symbol))
+        except ValueError:
+            return addressof(c_byte.in_dll(self, symbol))
     def getSymbolOfModule(self, symbol, module):
         if module:
             _target = symbol.strip().lower()
@@ -1061,7 +1067,7 @@ class DL_DL(CDLL):
             lbuff = [ p.format(m.strip().lower(), _target) for m in [ module, dbuff.get('_module', module) ] for p in [ '__{}_MOD_{}', '{}_mp_{}_', '_QM{}E{}', '_QM{}EC{}' ] ]
             for _pat in lbuff[:4] + [ dbuff.get('_block_symbol', '') ] + lbuff[4:]:
                 try:
-                    c_byte.in_dll(self, _pat)
+                    self.getAddress(_pat)
                     return _pat
                 except:
                     pass
@@ -1092,7 +1098,7 @@ class DL_DL(CDLL):
             if module and (ctype is None or not shape):
                 raise _DL_AttributeError(f' >>> DL_PY2F ERROR: Module {module} does not have "{symbol}" in {mod.get("_filename", module+".mod")}.')
             ctype = ctype or c_int
-            entity = (c_byte if ctype == c_char_p else ctype).from_address(addressof(c_byte.in_dll(self, fullname_symbol)))
+            entity = (c_byte if ctype == c_char_p else ctype).from_address(self.getAddress(fullname_symbol))
             if shape:
                 abuff = DL_DT._wrapper()
                 abuff.__array_interface__ = {'shape':shape[::-1], 'data':(addressof(entity), False), 'typestr': f'<{typestrs[ctype]}'}
@@ -1120,7 +1126,7 @@ class DL_DL(CDLL):
             if not derived_type:
                 if dbuff.get('_ndims') and not dbuff.get('_dim'):
                     raise RuntimeError(f' >>> DL_PY2F ERROR: Shape of array "{symbol}" of module {module} is not known.')
-                _addr = addressof(c_byte.in_dll(self, fullname_symbol)) + dbuff.get('_block_offset', 0)
+                _addr = self.getAddress(fullname_symbol) + dbuff.get('_block_offset', 0)
                 if dbuff.get('_is_char') and not dbuff.get('_dim'):
                     return (c_char * dbuff['_length']).from_address(_addr).raw.decode()
                 if dbuff.get('_dim'):
@@ -1131,7 +1137,7 @@ class DL_DL(CDLL):
                 ctype  = selectcases[f'INTEGER{dbuff["_nbytes"]}'] if dbuff['_type'] is c_bool and return_ctype else dbuff['_type']
                 entity = ctype.from_address(_addr)
                 return entity.value if not return_ctype else ctype.from_buffer_copy(entity)
-        base_addr = addressof(c_byte.in_dll(self, dbuff.get('_block_symbol', fullname_symbol))) + dbuff.get('_block_offset', 0)
+        base_addr = self.getAddress(dbuff.get('_block_symbol', fullname_symbol)) + dbuff.get('_block_offset', 0)
         if (dbuff.get('_is_pointer') or dbuff.get('_is_deferred')) and not c_ulong.from_address(base_addr).value:
             return None
         if dbuff.get('_is_proc'):
@@ -1278,6 +1284,8 @@ class DL_DL(CDLL):
             value = value.encode()
         except:
             pass
+        if len(value.rstrip(b' ')) > length:
+            raise RuntimeError(f' >>> DL_PY2F ERROR: String {value.decode(errors="replace")!r} is longer than {length} characters.')
         for i in range(length):
             if i < len(value):
                 memset(addr+i, value[i], 1)
@@ -1309,7 +1317,10 @@ class DL_DL(CDLL):
     @staticmethod
     def setArray(entity, value):
         if entity.dtype.kind == 'S' and not (isinstance(value, ndarray) and value.dtype == entity.dtype):
-            value = char.ljust(char.encode(value) if array(value).dtype.kind == 'U' else value, entity.itemsize)
+            value = char.encode(value) if array(value).dtype.kind == 'U' else array(value)
+            if value.dtype.kind == 'S' and char.str_len(char.rstrip(value, b' ')).max(initial=0) > entity.itemsize:
+                raise RuntimeError(f' >>> DL_PY2F ERROR: Strings of the value are longer than {entity.itemsize} characters.')
+            value = char.ljust(value, entity.itemsize)
         value = array(value)
         if value.ndim and value.shape != entity.shape:
             raise RuntimeError(f' >>> DL_PY2F ERROR: Shape {value.shape} of the value does not match shape {entity.shape} of the array.')
