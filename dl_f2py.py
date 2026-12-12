@@ -18,13 +18,13 @@
 # you.lu@stfc.ac.uk
 __email__ = 'you.lu@stfc.ac.uk'
 __author__ = f'You Lu <{__email__}>'
-import gzip, math, os, re, struct, sys, traceback, utils
+import gzip, os, re, struct, sys, utils
 from importlib.resources import files
 from ctypes    import addressof, CDLL, memset, RTLD_GLOBAL, sizeof
 from ctypes    import c_bool, c_char_p, c_double, c_float, c_int, c_long, c_void_p, POINTER, Structure
 from ctypes    import c_byte, c_char, c_short, c_size_t, c_uint, c_ubyte, c_ulong, c_void_p, c_wchar
 from _ctypes   import _SimpleCData
-from numpy     import array, dtype, empty, full, ndindex, float16, float32, float64, int32, int64
+from numpy     import array, char, copyto, dtype, empty, full, generic, iinfo, ndarray, ndindex, float16
 from math      import ceil, prod
 from itertools import product
 from inspect   import stack
@@ -39,6 +39,8 @@ _GNU_DESC_SPEC  = { 'esize_pos'    : 2,
                     'dim_start'    : 6,
                     'dim_stride'   : 3,
                     'lb_off'       : 0,
+                    'stride_off'   : -1,
+                    'span_pos'     : 4,
                     'nread_base'   : 5,
                     'nread_per_dim': 3,
                     'shape_fn'     : lambda d, s, dd, k: d[s+k*dd+1] - d[s+k*dd] + 1 }
@@ -46,6 +48,7 @@ _LLVM_DESC_SPEC = { 'esize_pos'    : 1,
                     'dim_start'    : 3,
                     'dim_stride'   : 3,
                     'lb_off'       : 0,
+                    'stride_off'   : 2,
                     'nread_base'   : 3,
                     'nread_per_dim': 3,
                     'shape_fn'     : lambda d, s, dd, k: d[s+k*dd+1] }
@@ -54,20 +57,29 @@ _INTEL_DESC_SPEC= { 'esize_pos'    : 1,
                     'dim_start'    : 6,
                     'dim_stride'   : 3,
                     'lb_off'       : 2,
+                    'stride_off'   : 1,
                     'nread_base'   : 6,
                     'nread_per_dim': 3,
                     'shape_fn'     : lambda d, s, dd, k: d[s+k*dd] }
-_NV_DESC_SPEC   = { 'esize_pos'    : 5,
+_NV_DESC_SPEC   = { 'lbase_pos'    : 9,
                     'dim_start'    : 12,
-                    'dim_stride'   : 4,
+                    'dim_stride'   : 6,
                     'lb_off'       : 0,
-                    'nread_base'   : 14,
-                    'nread_per_dim': 4,
-                    'shape_fn'     : lambda d, s, dd, k: (d[s+k*dd+1] if k==0 else d[s+k*dd+3]) - d[s+k*dd] + 1 }
+                    'stride_off'   : 4,
+                    'span_pos'     : 5,
+                    'nread_base'   : 12,
+                    'nread_per_dim': 6,
+                    'shape_fn'     : lambda d, s, dd, k: d[s+k*dd+1] }
 class c_complex8(Structure):
     _fields_ = [('re', c_double), ('im', c_double)]
+    @property
+    def value(self):
+        return complex(self.re, self.im)
 class c_complex4(Structure):
     _fields_ = [('re', c_float), ('im', c_float)]
+    @property
+    def value(self):
+        return complex(self.re, self.im)
 selectcases = { float      : c_double,
                 c_double   : c_double,
                 c_float    : c_float,
@@ -78,23 +90,40 @@ selectcases = { float      : c_double,
                'CHARACTER1': c_char_p,
                'COMPLEX4'  : c_complex4,
                'COMPLEX8'  : c_complex8,
+               'INTEGER1'  : c_byte,
+               'INTEGER2'  : c_short,
                'INTEGER4'  : c_int,
                'INTEGER8'  : c_long,
                'REAL4'     : c_float,
                'REAL8'     : c_double,
                'LOGICAL1'  : c_bool,
+               'LOGICAL2'  : c_bool,
                'LOGICAL4'  : c_bool,
                'LOGICAL8'  : c_bool,
               }
+truevalues = { 'gnu'  :  1,
+               'llvm' :  1,
+               'intel': -1,
+               'nv'   : -1,
+             }
 typestrs = { c_double  : 'f8',
              c_float   : 'f4',
              c_long    : 'i8',
              c_int     : 'i4',
-             c_bool    : 'b4',
-             c_char_p  : 'S',
              c_complex4: 'c8',
              c_complex8: 'c16',
            }
+def getTypestr(entry):
+    if entry.get('_is_char'):
+        return f'S{entry["_length"]}'
+    return typestrs.get(entry['_type']) or f'i{entry["_nbytes"]}'
+def getElement(entity, index, lbound, name):
+    if len(index) != len(lbound) or any(not 0 <= i-l < n for i, l, n in zip(index, lbound, entity.shape[::-1])):
+        raise RuntimeError(f' >>> DL_PY2F ERROR: Index {index} of "{name}" is out of bounds.')
+    element = entity[tuple(i-l for i, l in zip(index, lbound))[::-1]]
+    return element.item() if isinstance(element, generic) else element
+class _DL_AttributeError(RuntimeError, AttributeError):
+    pass
 class _DL_DT_Scalar:
     __slots__ = ('_parent', '_meta')
     def __init__(self, parent, meta):
@@ -111,7 +140,8 @@ class _DL_DT_Scalar:
                      caller=caller_base,
                      caller_type=typename,
                      return_ctype=self._parent._return_ctype,
-                     debug=self._parent._debug)
+                     debug=self._parent._debug,
+                     is_const=self._parent._is_const)
         setattr(inst, '_derived_type', typename)
         return inst
 class _DL_DT_Pointer:
@@ -147,7 +177,8 @@ class _DL_DT_Pointer:
                     caller=caller_base,
                     caller_type=typename,
                     return_ctype=self._parent._return_ctype,
-                    debug=self._parent._debug)
+                    debug=self._parent._debug,
+                    is_const=self._parent._is_const)
         setattr(inst, '_derived_type', typename)
         if getattr(inst, '_return_immediately', False):
             if is_linked_list:
@@ -206,12 +237,12 @@ class _DL_DT_Array:
         offset     = self._meta['_offset']
         size_chunk = self._meta['_size_chunk']
         if self._meta['_kind'] == 'array_deferred':
-            base = c_ulong.from_address(self._parent.__address__ + offset).value
-            if base == 0:
-                raise RuntimeError(f' >>> DL_F2PY ERROR: Deferred array "{self._meta["_name"]}" is not allocated (NULL pointer).')
+            base, _, shape, ldesc = DL_DT._read_deferred(self._parent.__address__ + offset, self._parent._desc_spec, self._meta['_ndims'])
+            if base == 0 or tuple(shape[::-1]) != dims:
+                raise RuntimeError(f' >>> DL_PY2F ERROR: Deferred array "{self._meta["_name"]}" has been deallocated or reallocated since it was read.')
         else:
             base = self._parent.__address__ + offset
-        addr = base + flat*size_chunk
+        addr = base + (sum(i*s for i, s in zip(ind[::-1], ldesc[8::3])) if self._meta['_kind'] == 'array_deferred' else flat*size_chunk)
         dict_dt = self._parent._derived_types[self._typename]
         base_name = self._meta['_name']
         if self._parent._caller:
@@ -228,7 +259,8 @@ class _DL_DT_Array:
                     caller=caller,
                     caller_type=self._typename,
                     return_ctype=self._parent._return_ctype,
-                    debug=self._parent._debug)
+                    debug=self._parent._debug,
+                    is_const=self._parent._is_const)
         setattr(inst, '_derived_type', self._typename)
         return inst
     def __iter__(self):
@@ -336,15 +368,20 @@ class _DL_DT_ArrayView:
             i_parent += 1
         return tuple(norm)
     def __getattr__(self, attr):
+        if attr.startswith('_'):
+            return super().__getattribute__(attr)
+        lbuff = [ getattr(self.__getitem_int__(ind), attr) for ind in ndindex(*self._shape) ]
         if self._is_scalar:
-            return self.__getitem_int__(0).__getattribute__(attr)
-        return super().__getattribute__(attr)
+            return lbuff[0]
+        abuff = array(lbuff)
+        abuff = abuff.reshape(self._shape + abuff.shape[1:])
+        abuff.flags.writeable = False
+        return abuff
     def __setattr__(self, attr, value):
         if attr in [ '_parent', '_meta', '_slices', '_shape' ,'_is_scalar' ]:
             return object.__setattr__(self, attr, value)
-        if getattr(self, '_is_scalar', False):
-            return self.__getitem_int__(0).__setattr__(attr, value)
-        return object.__setattr__(self, attr, value)
+        for ind in ndindex(*self._shape):
+            setattr(self.__getitem_int__(ind), attr, value)
     def __getitem__(self, ind):
         if isinstance(ind, tuple):
             norm = []
@@ -374,19 +411,15 @@ class _DL_DT_ArrayView:
         shape_parent = parent._shape
         i_parent = 0
         indices = []
-        used = False
+        inds = iter(ind if isinstance(ind, tuple) else (ind,))
         for slc in self._slices:
             if slc is None:
+                next(inds, 0)
                 continue
             dim = shape_parent[i_parent]
             if isinstance(slc, slice):
                 start, stop, step = slc.indices(dim)
-                if not used:
-                    i = start + ind*step
-                    used = True
-                else:
-                    i = start
-                indices.append(i)
+                indices.append(start + next(inds, 0)*step)
                 i_parent += 1
             elif isinstance(slc, int):
                 indices.append(slc)
@@ -437,16 +470,20 @@ class DL_DT(_SimpleCData):
                 caller       :str  = '',
                 caller_type  :str  = '',
                 return_ctype :bool = False,
-                debug        :bool = False):
-        key = (address, id(dict_dt))
+                debug        :bool = False,
+                is_const     :bool = False):
+        key = (address, id(dict_dt), return_ctype, is_const)
         obj = _DL_CACHE.get(key)
         if obj is not None:
             return obj
-        inst = _SimpleCData.__new__(cls)
+        inst = _SimpleCData.__new__(type(cls.__name__, (cls,), {}))
         _DL_CACHE[key] = inst
         return inst
     def __repr__(self):
         return f'<dl_f2py.DL_DT object at {self.__address__}>'
+    @property
+    def value(self):
+        return self.__dict__['value'] if 'value' in self.__dict__ else self.__getattr__('value')
     @property
     def lib_dl_py2f(self):
         try:
@@ -455,9 +492,8 @@ class DL_DT(_SimpleCData):
             self._lib_dl_py2f = utils.modutils.getLinkedLib('dl_py2f', files(__package__), is_linked=True) \
                              or utils.modutils.getLinkedLib('dl_py2f', libpath.libpath, is_linked=True)
             return self._lib_dl_py2f
-    def _read_deferred(self, offset, ndims, expected_esize):
-        spec = self._desc_spec
-        addr = self.__address__ + offset
+    @staticmethod
+    def _read_deferred(addr, spec, ndims):
         ndims_pos = spec.get('ndims_pos')
         if ndims_pos is not None:
             _peek = max(ndims_pos + 1, spec['nread_base'])
@@ -469,7 +505,7 @@ class DL_DT(_SimpleCData):
         if not desc[0]:
             return 0, 0, (), []
         base  = desc[0]
-        esize = desc[spec['esize_pos']]
+        esize = desc[spec['esize_pos']] if 'esize_pos' in spec else 0
         ds    = spec['dim_start']
         dd    = spec['dim_stride']
         shape_fn = spec['shape_fn']
@@ -478,7 +514,9 @@ class DL_DT(_SimpleCData):
         lb_off = spec.get('lb_off', 0)
         for k in range(ndims):
             lb = desc[ds + k*dd + lb_off]
-            lbuff.extend([lb, lb + shape[k] - 1, 1])
+            lbuff.extend([lb, lb + shape[k] - 1, desc[ds + k*dd + spec['stride_off']]*(desc[spec['span_pos']] if 'span_pos' in spec else 1)])
+        if 'lbase_pos' in spec:
+            base += (desc[spec['lbase_pos']] - 1)*desc[spec['span_pos']] + sum(l*s for l, s in zip(lbuff[6::3], lbuff[8::3]))
         return base, esize, shape, lbuff
     def __init__(self,
                  address      :int,
@@ -487,15 +525,18 @@ class DL_DT(_SimpleCData):
                  caller       :str  = '',
                  caller_type  :str  = '',
                  return_ctype :bool = False,
-                 debug        :bool = False):
+                 debug        :bool = False,
+                 is_const     :bool = False):
         if type(dict_dt) is not dict or not dict_dt.get('_is_derived', False):
-            raise RuntimeError(' >>> DL_F2PY ERROR: Argument dict_dt must be a dict containing information of data structure of a Fortran derived type')
+            raise RuntimeError(' >>> DL_PY2F ERROR: Argument dict_dt must be a dict containing information of data structure of a Fortran derived type.')
+        self.__dict__.clear()
         self._dict_dt       = dict_dt
         self._derived_types = derived_types
         self._desc_spec     = dict_dt.get('_desc_spec', _GNU_DESC_SPEC)
         self._caller        = caller
         self._return_ctype  = return_ctype
         self._debug         = debug
+        self._is_const      = is_const
         self._children      = {} 
         setattr(self, '__address__', address)
         icount = 0
@@ -508,17 +549,16 @@ class DL_DT(_SimpleCData):
                     if v.get('_is_deferred', False):
                         offset = v['_offset']
                         ndims = v['_ndims']
-                        address, _es, shape, lbuff = self._read_deferred(offset, ndims, v.get('_size_chunk', 0))
-                        if not lbuff or not lbuff[0] or any(x <= 0 for x in shape):
-                            setattr(self, k, c_void_p(None))
+                        address, _es, shape, lbuff = self._read_deferred(self.__address__+offset, self._desc_spec, ndims)
+                        if not lbuff or not lbuff[0] or any(x < 0 for x in shape):
+                            self.__dict__[k] = None
                             continue
                         _is_allocated = True
-                        if lbuff[2] != v['_size_chunk']:
+                        if lbuff[2] and lbuff[2] != v['_size_chunk']:
                             _is_allocated = False
                             if debug:
                                 print(f'{_clr._bR}\n >>> WARNING: = In {_clr.CLR_}{_clr._bY}{caller}{_clr.CLR_}{_clr._bR}, there may be something wrong with derived-type array {_clr._bY}{k}{_clr.CLR_}{_clr._bR}!{_clr.CLR_}')
                                 print(f'{_clr._bR}              Shape: {shape}{_clr.CLR_}')
-                            setattr(self, k, empty((), dtype=typestrs.get(v['_type'], 'i8')))
                             continue
                         if not _is_allocated:
                             shape = ()
@@ -555,6 +595,8 @@ class DL_DT(_SimpleCData):
                                               '_typename'  :  v['_type'],
                                               '_offset'    :  v['_offset'],
                                               '_shape'     :  shape,
+                                              '_strides'   :  lbuff[8::3],
+                                              '_lbound'    :  lbuff[6::3],
                                               '_size_chunk':  v.get('_size_chunk'),
                                               '_dim'       :  v.get('_dim'),
                                               '_ndims'     :  v.get('_ndims', 0),
@@ -576,39 +618,33 @@ class DL_DT(_SimpleCData):
                     if v.get('_is_deferred', False):
                         offset = v['_offset']
                         ndims = v['_ndims']
-                        address, _es, shape, lbuff = self._read_deferred(offset, ndims, sizeof(v['_type']))
-                        if not lbuff or not lbuff[0] or any(x <= 0 for x in shape):
-                            setattr(self, k, c_void_p(None))
+                        address, _es, shape, lbuff = self._read_deferred(self.__address__+offset, self._desc_spec, ndims)
+                        if not lbuff or not lbuff[0] or any(x < 0 for x in shape):
+                            self.__dict__[k] = None
                             continue
-                        if lbuff[2] != sizeof(v['_type']):
+                        typestr = getTypestr(v)
+                        if lbuff[2] and lbuff[2] != dtype(typestr).itemsize:
                             _is_allocated = False
                             if debug:
                                 print(f'{_clr._bR}\n >>> WARNING: In {_clr.CLR_}{_clr._bY}{caller}{_clr.CLR_}{_clr._bR}, there may be something wrong with {v["_type"].__name__} array {_clr.CLR_}{_clr._bY}{k}!{_clr.CLR_}')
-                                print(f'              Size is {_clr._bR}{lbuff[2]}{_clr.CLR_} which is supposed to be {_clr._bG}{sizeof(v["_type"])}{_clr.CLR_}')
-                            setattr(self, k, empty((), dtype=typestrs.get(v['_type'], 'i8')))
+                                print(f'              Size is {_clr._bR}{lbuff[2]}{_clr.CLR_} which is supposed to be {_clr._bG}{dtype(typestr).itemsize}{_clr.CLR_}')
                             continue
-                        size = lbuff[2]
-                        if v['_type'] in typestrs and size:
-                            abuff = self._wrapper()
-                            typestr = typestrs[v['_type']]
-                            abuff.__array_interface__ = {'shape':shape[::-1], 'data':(address, False), 'typestr': f'<{typestr}'}
-                            try:
-                                aview = array(abuff, copy=False)
-                                setattr(self, k, aview)
-                            except:
-                                continue
+                        abuff = self._wrapper()
+                        readonly = is_const or any(s != dtype(typestr).itemsize*prod(shape[:i]) and shape[i] > 1 for i, s in enumerate(lbuff[8::3]))
+                        abuff.__array_interface__ = {'shape':shape[::-1], 'strides':tuple(lbuff[8::3][::-1]), 'data':(address, readonly), 'typestr': f'<{typestr}'}
+                        try:
+                            aview = array(abuff, copy=False)
+                            self.__dict__[k] = aview
+                        except:
+                            continue
                     else:
-                        if v['_type'] in typestrs:
-                            offset = v['_offset']
-                            address = self.__address__ + v['_offset']
+                        try:
                             abuff = self._wrapper()
-                            typestr = typestrs[v['_type']]
-                            abuff.__array_interface__ = {'shape':v['_dim'][::-1], 'data':(address, False), 'typestr': f'<{typestr}'}
-                            try:
-                                aview = array(abuff, copy=False)
-                                setattr(self, k, aview)
-                            except:
-                                continue
+                            abuff.__array_interface__ = {'shape':v['_dim'][::-1], 'data':(self.__address__+v['_offset'], is_const), 'typestr': f'<{getTypestr(v)}'}
+                            aview = array(abuff, copy=False)
+                            self.__dict__[k] = aview
+                        except:
+                            continue
             else:
                 if v['_type'] in derived_types:
                     if v.get('_is_pointer', False):
@@ -621,7 +657,7 @@ class DL_DT(_SimpleCData):
                                 if debug:
                                     print(f' >>> WARNING: {_clr._R}{caller}%{_clr.CLR_}{_clr._bR}{k}{_clr.CLR_} at ({_clr._uW}{hex(address)}{_clr.CLR_}) might be a wild pointer!')
                                 value = None
-                                setattr(self, k, value)
+                                self.__dict__[k] = value
                                 continue
                             else:
                                 try:
@@ -641,7 +677,7 @@ class DL_DT(_SimpleCData):
                                     return
                         else:
                             value = None
-                            setattr(self, k, value)
+                            self.__dict__[k] = value
                     else:
                         self._children[k] = { '_kind'      : 'scalar',
                                               '_name'      :  k,
@@ -653,22 +689,26 @@ class DL_DT(_SimpleCData):
                                               '_ndims'     :  v.get('_ndims', 0),
                                               '_is_pointer':  v.get('_is_pointer', False)}
                         continue
-                    setattr(self, k, value)
+                    self.__dict__[k] = value
                 else:
                     if v.get('_is_char', False):
-                        if v.get('_is_deferred', False):
-                            pass
+                        if v.get('_is_deferred_char', False) or v.get('_is_deferred', False) and not v.get('_is_pointer', False):
+                            sbuff_getter = sbuff_setter = f"raise RuntimeError(f' >>> DL_PY2F ERROR: Deferred-length character \"{k}\" of {{self}} is not supported.')"
+                            setter_args  = f'self._DL_DT_{k}'
                         else:
                             setattr(self, f'_DL_DT_CA_{k}', self.__address__+v['_offset'])
-                            setattr(self, f'_DL_DT_CL_{k}', v.get('_length', 1))
-                            sbuff_getter = f'return self._getStr(self._DL_DT_CA_{k}, self._DL_DT_CL_{k}, debug={debug})'
-                            sbuff_setter = f'self._setStr(self._DL_DT_CA_{k}, self._DL_DT_CL_{k}, value, debug={debug}); return 0'
-                            setter_args = f'{self.__address__+v["_offset"]}, {v.get("_length", 1)}'
+                            setattr(self, f'_DL_DT_CL_{k}', v['_length'])
+                            sbuff_getter = f'return self._getStr(self._DL_DT_CA_{k}, self._DL_DT_CL_{k}, is_pointer={v.get("_is_pointer", False)}, debug={debug})'
+                            sbuff_setter = f'self._setStr(self._DL_DT_CA_{k}, self._DL_DT_CL_{k}, value, is_pointer={v.get("_is_pointer", False)}, debug={debug}); return 0'
+                            setter_args = f'{self.__address__+v["_offset"]}, {v["_length"]}'
                     else:
                         if v.get('_is_pointer', False):
-                            sbuff_getter = f'return self._getPtr(self._DL_DT_P_{k}, {v["_type"].__name__}, name="{k}", return_ctype={return_ctype}, debug={debug})'
+                            ctype = selectcases[f'INTEGER{v["_nbytes"]}'] if v['_type'] is c_bool else v['_type']
+                            sbuff_getter = f'return self._getPtr(self._DL_DT_P_{k}, {(ctype if return_ctype else v["_type"]).__name__}, name="{k}", return_ctype={return_ctype}, debug={debug})'
                             setattr(self, f'_DL_DT_P_{k}', self.__address__+v['_offset'])
                             sbuff_setter = f'self._setPtr(self._DL_DT_P_{k}, {v["_type"].__name__}, value, name="{k}", debug={debug}); return 0'
+                            if v['_type'] is c_bool:
+                                sbuff_setter = f'self._setPtr(self._DL_DT_P_{k}, {ctype.__name__}, {truevalues[dict_dt["_compiler"]]} if value else 0, name="{k}", debug={debug}); return 0'
                             setter_args = f'self._DL_DT_{k}'
                         else:
                             sbuff_getter = ''
@@ -678,12 +718,18 @@ class DL_DT(_SimpleCData):
                             addr = self.__address__ + v['_offset']
                             value = v['_type'].from_address(self.__address__+v['_offset'])
                             setter_args = f'self._DL_DT_{k}'
+                            if v.get('_is_proc'):
+                                sbuff_setter = f"raise RuntimeError(f' >>> DL_PY2F ERROR: Member \"{k}\" of {{self}} cannot be changed.')"
+                            if v['_type'] is c_bool:
+                                value = selectcases[f'INTEGER{v["_nbytes"]}'].from_address(addr)
+                                sbuff_getter = '' if return_ctype else f'return bool(self._DL_DT_{k}.value & 255)'
+                                sbuff_setter = f'DL_DL.setInt(self._DL_DT_{k}, {truevalues[dict_dt["_compiler"]]} if value else 0); return 0'
                             setattr(self, '_DL_DT_'+k, value)
                     if return_ctype:
                         sbuff = f'''
 def _fget(self):
     {sbuff_getter}
-    return self._DL_DT_{k}
+    return {f"type(self._DL_DT_{k}).from_buffer_copy(self._DL_DT_{k})" if is_const else f"self._DL_DT_{k}"}
 '''
                     else:
                         sbuff = f'''
@@ -691,15 +737,16 @@ def _fget(self):
     {sbuff_getter}
     return self._DL_DT_{k}.value
 '''
-                    exec(sbuff)
+                    dbuff = {}
+                    exec(sbuff, globals(), dbuff)
                     sbuff = f'''
 def _fset(self, value):
     {sbuff_setter}
-    setters.get(type(self._DL_DT_{k}), DL_DL.setInt)({setter_args}, value)
+    setters[type(self._DL_DT_{k})]({setter_args}, value)
 '''
-                    exec(sbuff)
-                    setattr(self, '_get_DL_DT_'+k, locals()['_fget'])
-                    setattr(self, '_set_DL_DT_'+k, locals()['_fset'])
+                    exec(sbuff, globals(), dbuff)
+                    setattr(self, '_get_DL_DT_'+k, dbuff['_fget'])
+                    setattr(self, '_set_DL_DT_'+k, dbuff['_fset'])
                     setattr(self.__class__, k, property(fget=getattr(self, '_get_DL_DT_'+k),
                                                         fset=getattr(self, '_set_DL_DT_'+k)))
     def printBytes(self, dict_dt={}, name='', addr=0, increment=4, size_extra=0):
@@ -752,12 +799,20 @@ def _fset(self, value):
             print('    c_double =',  dbuff.value)
             print('    c_void_p =',  vbuff.value, flush=True)
             print(' '+'-'*70, flush=True)
-    def _getStr(self, addr, length, debug=False):
+    def _getStr(self, addr, length, is_pointer=False, debug=False):
+        if is_pointer:
+            addr = c_ulong.from_address(addr).value
+            if not addr:
+                return None
         sbuff = ''
         for i in range(0, length, 1):
             sbuff += c_char.from_address(addr+i).value.decode()
         return sbuff
-    def _setStr(self, addr, length, value, debug=False):
+    def _setStr(self, addr, length, value, is_pointer=False, debug=False):
+        if is_pointer:
+            addr = c_ulong.from_address(addr).value
+            if not addr:
+                raise RuntimeError(f' >>> DL_PY2F ERROR: Character pointer in {self} is not allocated/associated.')
         DL_DL.setChar(addr, length, value)
     def _getPtr(self, addr, ctype, name='', return_ctype=False, debug=False):
         addr_target = c_ulong.from_address(addr).value
@@ -765,24 +820,17 @@ def _fset(self, value):
             self.printBytes(name=name, addr=addr, size_extra=8)
         if addr_target:
             value = ctype.from_address(addr_target)
-            setattr(value, '_is_associated', True)
             if return_ctype:
                 return value
             else:
                 return value.value
-        else:
-            value = c_void_p(None)
-            setattr(value, '_is_associated', False)
-            return value
     def _setPtr(self, addr, ctype, value, name='', debug=False):
-        attr = self._getPtr(addr, ctype, debug=debug)
-        if attr:
-            setters.get(type(attr), DL_DL.setInt)(attr, value)
-        else:
-            print(f' >>> DL_F2PY ERROR: Pointer "{name}" in {self} is not allocated/associated')
+        attr = self._getPtr(addr, ctype, return_ctype=True, debug=debug)
+        if attr is None:
+            raise RuntimeError(f' >>> DL_PY2F ERROR: Pointer "{name}" in {self} is not allocated/associated.')
+        setters[type(attr)](attr, value)
     def setValue(self, name, value):
-        attr = getattr(self, name.strip().lower())
-        setters.get(type(attr), DL_DL.setInt)(attr, value)
+        setattr(self, name.strip().lower(), value)
     def __iter__(self):
         return self
     def __getitem__(self, index):
@@ -798,22 +846,33 @@ def _fset(self, value):
         if kind == 'scalar':
             inst = _DL_DT_Scalar(self, meta)
             obj = inst.instantiate()
-            setattr(self, name, obj)
+            self.__dict__[name] = obj
             return obj
         if kind == 'pointer':
             inst = _DL_DT_Pointer(self, meta)
             obj = inst.instantiate()
-            setattr(self, name, obj)
+            self.__dict__[name] = obj
             return obj
         if kind in [ 'array_fixed', 'array_deferred' ]:
             inst = _DL_DT_Array(self, meta)
-            setattr(self, name, inst)
+            self.__dict__[name] = inst
             return inst
         raise AttributeError(f'Unknown lazy kind {kind}')
     def __setitem__(self, index, value, **args):
-        print(f' >>> DL_F2PY ERROR: Elements in array {self}')
-        print( '                    cannot be replaced')
-        print(f'                    (Fortran derived type: "{self._derived_type}", shape: {self.__shape__})')
+        raise RuntimeError(f' >>> DL_PY2F ERROR: Elements in array {self} cannot be replaced.')
+    def __setattr__(self, name, value):
+        if self.__dict__.get('_is_const') and not name.startswith('_'):
+            raise RuntimeError(f' >>> DL_PY2F ERROR: Member "{name}" of parameter {self} cannot be changed.')
+        if isinstance(self.__dict__.get(name), ndarray):
+            DL_DL.setArray(self.__dict__[name], truevalues[self._dict_dt['_compiler']]*array(value, dtype=bool) if self._dict_dt[name]['_type'] is c_bool else value)
+        elif name.startswith('_') or isinstance(getattr(type(self), name, None), property):
+            super().__setattr__(name, value)
+        elif name in self.__dict__ and self.__dict__[name] is None:
+            raise RuntimeError(f' >>> DL_PY2F ERROR: Member "{name}" of {self} is not allocated/associated.')
+        elif name in self._dict_dt:
+            raise AttributeError(f' >>> DL_PY2F ERROR: Member "{name}" of {self} cannot be assigned.')
+        else:
+            raise _DL_AttributeError(f' >>> DL_PY2F ERROR: {self} has no member "{name}".')
     def __len__(self):
         try:
             return self.__array__.size
@@ -841,21 +900,59 @@ class DL_DL(CDLL):
             object.__setattr__(self, '__dl_dl__', dl_dl)
             self.update(*args)
         def __getattr__(self, attr):
-            if '_name' not in self or self.get('_name') == '__modules__':
+            if attr.startswith('_'):
+                raise AttributeError(attr)
+            attr = attr.lower()
+            if dict.get(self, '_name', '__modules__') == '__modules__':
+                if not dict.__contains__(self, attr):
+                    for d in self.__dl_dl__.moddir:
+                        if path.isfile(path.join(d, attr+'.mod')):
+                            self.update({attr:self.__dl_dl__.parseModule(path.join(d, attr+'.mod'))})
+                            break
+                    else:
+                        self._complete()
                 try:
-                    return self[attr]
+                    return dict.__getitem__(self, attr)
                 except KeyError:
                     raise AttributeError(attr)
             return self.__dl_dl__.getValue(attr, module=self['_name'], return_ctype=self.__dl_dl__.return_ctype, debug=False)
         def __setattr__(self, attr, val):
-            self.__dl_dl__.setValue(attr, val, module=self['_name'], debug=False)
+            self.__dl_dl__.setValue(attr.lower(), val, module=self['_name'], debug=False)
+        def __getitem__(self, key):
+            if dict.get(self, '_name') == '__modules__' and not dict.__contains__(self, key):
+                try:
+                    return vars(self).get(key) or self.__getattr__(key)
+                except AttributeError:
+                    raise KeyError(key)
+            return dict.__getitem__(self, key)
+        def get(self, key, default=None):
+            try:
+                return self[key]
+            except KeyError:
+                return default
+        def _complete(self):
+            if dict.get(self, '_name') == '__modules__' and self.__dl_dl__._to_parse_all:
+                for d in self.__dl_dl__.moddir:
+                    self.__dl_dl__.parseAllModules(d, caller='modules')
+            return self
+        def __contains__(self, key):
+            return dict.__contains__(self._complete(), key)
+        def __iter__(self):
+            return dict.__iter__(self._complete())
+        def __len__(self):
+            return dict.__len__(self._complete())
+        def keys(self):
+            return dict.keys(self._complete())
+        def items(self):
+            return dict.items(self._complete())
+        def values(self):
+            return dict.values(self._complete())
     def __new__(cls, fullpath_to_lib, mode=RTLD_GLOBAL, debug=False):
         inst = CDLL.__new__(cls)
         inst.__init__(fullpath_to_lib, mode=mode)
         inst._fullpath_to_lib = fullpath_to_lib
         inst._derived_types = {}
         inst._instances_derived_types = {}
-        inst._type_header_cache = {}
         return inst
     def __getattr__(self, name):
         if name in [ '_moddir', '_modules', '_lib_dl_py2f' ]:
@@ -881,7 +978,7 @@ class DL_DL(CDLL):
         try:
             return self._moddir
         except:
-            print('\n >>> ERROR: A directory containing Fortran module files has not been defined!\n')
+            print('\n >>> DL_PY2F ERROR: A directory containing Fortran module files has not been defined.\n')
             return []
     @moddir.setter
     def moddir(self, val):
@@ -892,8 +989,9 @@ class DL_DL(CDLL):
         if os.path.isdir(val.strip()):
             if not val.strip() in self._moddir:
                 self._moddir += [ val.strip() ]
+                self._to_parse_all = True
         else:
-            print(f'\n >>> ERROR: Directory {val.strip()} does not exist!')
+            print(f'\n >>> DL_PY2F ERROR: Directory {val.strip()} does not exist.')
     @property
     def return_ctype(self):
         try:
@@ -920,7 +1018,7 @@ class DL_DL(CDLL):
     @property
     def modulenames(self):
         symbols_all = self.symbols
-        lbuff = [ s.split('_MOD_')[0].lstrip('__') for s in symbols_all if '_MOD_' in s ]
+        lbuff = [ s.split('_MOD_')[0].lstrip('__') for s in symbols_all if '_MOD_' in s and not s.startswith('_F.') ]
         return sorted(list(set(lbuff)))
     @property
     def _to_parse_all(self):
@@ -933,23 +1031,13 @@ class DL_DL(CDLL):
          self.__to_parse_all = val
     @property
     def modules(self):
-        try:
-            if self._to_parse_all:
-                for moddir in self.moddir:
-                    self.parseAllModules(moddir, caller='modules')
-            return self._modules
-        except Exception:
-            traceback.print_exc()
-            if not hasattr(self, '_modules'):
-                self._modules = self._DL_MOD(self, {'_name': '__modules__'})
-            self._to_parse_all = False
-            for moddir in self.moddir:
-                self.parseAllModules(moddir, caller='modules')
-            return self._modules
+        if not hasattr(self, '_modules'):
+            self._modules = self._DL_MOD(self, {'_name': '__modules__'})
+        return self._modules
     @modules.setter
     def modules(self, val):
         try:
-            overlap = set(self._modules.keys()) & (val.keys())
+            overlap = set(dict.keys(self._modules)) & (val.keys())
             if len(overlap):
                 print(f'\n >>> WARNING: The following module instances will be overwritten:\n             ', ', '.join(overlap))
             self._modules.update(val)
@@ -963,145 +1051,126 @@ class DL_DL(CDLL):
     def getModuleSymbols(self, module):
         symbols_all = self.symbols
         return [ s for s in symbols_all if module.strip().lower() in s.lower() ]
-    def _type_header(self, module, type_name):
-        key = (module, type_name)
-        if key in self._type_header_cache:
-            return self._type_header_cache[key]
-        ld_sym = f'{module}${type_name}$$td$ld'
-        try:
-            ld_addr = addressof(c_byte.in_dll(self, ld_sym))
-            ld = (c_int * 24).from_address(ld_addr)
-            hdr = ld[0] + ld[22]
-        except:
-            hdr = 0
-        self._type_header_cache[key] = hdr
-        return hdr
     def getSymbolOfModule(self, symbol, module):
         if module:
-            symbols_module = self.getModuleSymbols(module)
             _target = symbol.strip().lower()
-            lbuff = [ s for s in symbols_module if s.lower().rstrip('_').endswith(_target) ]
-            if len(lbuff) == 0:
+            try:
+                dbuff = self.modules[module].get(_target, {})
+            except KeyError:
+                dbuff = {}
+            lbuff = [ p.format(m.strip().lower(), _target) for m in [ module, dbuff.get('_module', module) ] for p in [ '__{}_MOD_{}', '{}_mp_{}_', '_QM{}E{}', '_QM{}EC{}' ] ]
+            for _pat in lbuff[:4] + [ dbuff.get('_block_symbol', '') ] + lbuff[4:]:
                 try:
-                    mod = getattr(self.modules, module)
+                    c_byte.in_dll(self, _pat)
+                    return _pat
                 except:
-                    mod = {}
-                dbuff = mod.get(symbol, {})
-                block_sym = dbuff.get('_block_symbol', '')
-                if block_sym:
-                    return block_sym
-                if dbuff.get('_is_const'):
-                    return None
-                for _pat in [f'__{module}_MOD_{_target}',
-                             f'{module}_mp_{_target}_',
-                             f'_QM{module}E{_target}']:
-                    try:
-                        c_byte.in_dll(self, _pat)
-                        return _pat
-                    except:
-                        pass
-                raise RuntimeError(f' >>> DL_PY2F ERROR: Module {module} does not have symbol "{symbol}"')
-            elif len(lbuff) == 1:
-                return lbuff[0]
-            else:
-                sbuff  = f' >>> DL_PY2F ERROR: Module {module} has more than one symbols containing string "{symbol}":'
-                sbuff += '\n                    ' + ' '.join(lbuff)
-                raise RuntimeError(sbuff)
+                    pass
+            if dbuff.get('_is_const'):
+                return None
+            raise _DL_AttributeError(f' >>> DL_PY2F ERROR: Module {module} does not have symbol "{symbol}".')
         else:
             return symbol
-    def getValue(self, symbol, ctype=c_int, shape=(), module='', return_ctype=False, debug=False):
+    def getValue(self, symbol, ctype=None, shape=(), module='', return_ctype=False, debug=False):
+        module = module.strip().lower()
+        if module:
+            symbol = symbol.strip().lower()
         symbol_original = symbol
-        lbuff = []
-        if '%' in symbol:
-            lbuff = symbol.split('%')
-            symbol = lbuff[0]
+        lbuff = [ s.strip() for s in symbol.split('%') ]
+        symbol, _, index = lbuff[0].replace(' ', '').partition('(')
+        if ':' in index:
+            raise RuntimeError(f' >>> DL_PY2F ERROR: Section or substring "{symbol_original}" is not supported.')
+        index = tuple(int(i) for i in index.rstrip(')').split(',')) if index else ()
         fullname_symbol = self.getSymbolOfModule(symbol, module)
-        _instances_derived_types = self._instances_derived_types.get(module, {})
-        derived_type = _instances_derived_types.get(symbol, None)
-        ctype = selectcases.get(ctype, ctype)
         try:
-            mod = getattr(self.modules, module)
-        except:
-            for d in self.moddir:
-                mod = self.parseModule(os.path.join(d, module+'.mod'), debug=debug)
-                if mod != None:
-                    break
-        try:
-            dbuff = mod.get(symbol, {})
-        except UnboundLocalError:
-            dbuff = {}
+            mod = self.modules[module] if module else {}
+        except KeyError:
+            mod = {}
+        dbuff        = mod.get(symbol)
+        derived_type = self._instances_derived_types.get(module, {}).get(symbol)
+        ctype        = selectcases.get(ctype, ctype)
+        if dbuff is None:
+            if module and (ctype is None or not shape):
+                raise _DL_AttributeError(f' >>> DL_PY2F ERROR: Module {module} does not have "{symbol}" in {mod.get("_filename", module+".mod")}.')
+            ctype = ctype or c_int
+            entity = (c_byte if ctype == c_char_p else ctype).from_address(addressof(c_byte.in_dll(self, fullname_symbol)))
+            if shape:
+                abuff = DL_DT._wrapper()
+                abuff.__array_interface__ = {'shape':shape[::-1], 'data':(addressof(entity), False), 'typestr': f'<{typestrs[ctype]}'}
+                return array(abuff, copy=False)
+            return entity if return_ctype else entity.value
+        if not dbuff.get('_is_var') and not dbuff.get('_is_const'):
+            raise RuntimeError(f' >>> DL_PY2F ERROR: "{symbol}" of module {module} is neither a variable nor a parameter.')
+        if index and not dbuff.get('_ndims'):
+            raise RuntimeError(f' >>> DL_PY2F ERROR: "{symbol}" of module {module} is not an array.')
+        lbound = dbuff.get('_lbound', (1,)*dbuff.get('_ndims', 0))
         if dbuff.get('_is_const'):
             val = dbuff.get('_value', None)
             if val is not None:
+                if index:
+                    return getElement(val, index, lbound, symbol)
                 if return_ctype:
                     ct = dbuff.get('_type', ctype)
-                    return ct(val) if not isinstance(ct, str) else val
+                    if isinstance(ct, type) and isinstance(val, (bool, int, float, complex)):
+                        if ct is c_bool:
+                            return selectcases[f'INTEGER{dbuff["_nbytes"]}'](truevalues[mod['_compiler']] if val else 0)
+                        return ct(val.real, val.imag) if isinstance(val, complex) else ct(val)
                 return val
             if fullname_symbol is None:
-                return val
-            _addr = addressof(c_byte.in_dll(self, fullname_symbol))
-            if dbuff.get('_is_char'):
-                _len = dbuff.get('_length', 1)
-                return (c_char * _len).from_address(_addr).value.decode()
-            _ct = dbuff.get('_type', ctype)
-            _ct = selectcases.get(_ct, _ct)
-            if dbuff.get('_dim'):
-                _shape = dbuff['_dim']
-                typestr = typestrs.get(_ct, 'i4')
-                abuff = DL_DT._wrapper()
-                abuff.__array_interface__ = {'shape':_shape[::-1], 'data':(_addr, False), 'typestr': f'<{typestr}'}
-                return array(abuff, copy=False)
-            entity = _ct.from_address(_addr)
-            return entity.value if not return_ctype else entity
-        ctype = dbuff.get('_type', ctype)
-        shape = dbuff.get('_dim' , shape)
-        block_sym = dbuff.get('_block_symbol', fullname_symbol)
-        block_off = dbuff.get('_block_offset', 0)
-        _hdr = self._type_header(module, derived_type) if derived_type else 0
-        base_addr = addressof(c_byte.in_dll(self, block_sym)) + block_off
-        _ct = ctype if not isinstance(ctype, str) and ctype != c_char_p else c_byte
-        entity = _ct.from_address(base_addr)
-        if shape != ():
-            if dbuff.get('_is_deferred', False):
-                if dbuff.get('_is_char', False):
-                    if not dbuff.get('_is_deferred_char', False):
-                        lchar = dbuff.get('_length', 1)
-                addr = c_ulong.in_dll(self, fullname_symbol).value
+                raise RuntimeError(f' >>> DL_PY2F ERROR: Parameter "{symbol}" of module {module} has no value in {mod["_filename"]}.')
+            if not derived_type:
+                if dbuff.get('_ndims') and not dbuff.get('_dim'):
+                    raise RuntimeError(f' >>> DL_PY2F ERROR: Shape of array "{symbol}" of module {module} is not known.')
+                _addr = addressof(c_byte.in_dll(self, fullname_symbol)) + dbuff.get('_block_offset', 0)
+                if dbuff.get('_is_char') and not dbuff.get('_dim'):
+                    return (c_char * dbuff['_length']).from_address(_addr).raw.decode()
+                if dbuff.get('_dim'):
+                    abuff = DL_DT._wrapper()
+                    abuff.__array_interface__ = {'shape':dbuff['_dim'][::-1], 'data':(_addr, True), 'typestr': f'<{getTypestr(dbuff)}'}
+                    entity = array(abuff, copy=False)
+                    return getElement(entity, index, lbound, symbol) if index else entity
+                ctype  = selectcases[f'INTEGER{dbuff["_nbytes"]}'] if dbuff['_type'] is c_bool and return_ctype else dbuff['_type']
+                entity = ctype.from_address(_addr)
+                return entity.value if not return_ctype else ctype.from_buffer_copy(entity)
+        base_addr = addressof(c_byte.in_dll(self, dbuff.get('_block_symbol', fullname_symbol))) + dbuff.get('_block_offset', 0)
+        if (dbuff.get('_is_pointer') or dbuff.get('_is_deferred')) and not c_ulong.from_address(base_addr).value:
+            return None
+        if dbuff.get('_is_proc'):
+            entity = c_void_p.from_address(base_addr)
+            return entity if return_ctype else entity.value
+        if derived_type:
+            if '_type_module' in dbuff:
+                self.modules[dbuff['_type_module']]
+            derived_types = self._derived_types[dbuff.get('_type_module', module)]
+            dict_dt       = derived_types[derived_type]
+            if dbuff.get('_ndims'):
+                entity = getattr(DL_DT(base_addr,
+                                       {'_is_derived': True, '_desc_spec': dict_dt.get('_desc_spec', _GNU_DESC_SPEC), symbol: dict(dbuff, _offset=0, _is_derived=True, _type=derived_type, _size_chunk=dict_dt['_size_chunk'])},
+                                       derived_types,
+                                       caller=fullname_symbol,
+                                       return_ctype=return_ctype,
+                                       debug=debug,
+                                       is_const=dbuff.get('_is_const', False)), symbol)
+                if index:
+                    entity = getElement(entity, index, entity._meta.get('_lbound', lbound), symbol)
             else:
-                if dbuff.get('_is_char', False):
-                    if not dbuff.get('_is_deferred_char', False):
-                        lchar = dbuff.get('_length', 1)
-                addr = addressof(entity)
-            abuff = DL_DT._wrapper()
-            typestr = typestrs[ctype]
-            if ctype == c_char_p:
-                typestr += str(lchar)
-            abuff.__array_interface__ = {'shape':shape[::-1], 'data':(addr, False), 'typestr': f'<{typestr}'}
-            aview = array(abuff, copy=False)
-            return aview
-        accessor = None
-        accessor_key = None
-        if lbuff:
-            accessor_key = (module, symbol_original)
-            accessor = _accessor_cache.get(accessor_key)
-        if derived_type in self._derived_types.get(module, {}):
-            entity = DL_DT(addressof(entity) + _hdr,
-                           self._derived_types[module][derived_type],
-                           self._derived_types[module],
-                           caller=fullname_symbol,
-                           caller_type=derived_type,
-                           return_ctype=return_ctype,
-                           debug=debug)
-            if lbuff:
+                entity = DL_DT(c_ulong.from_address(base_addr).value if dbuff.get('_is_pointer') else base_addr,
+                               dict_dt,
+                               derived_types,
+                               caller=fullname_symbol,
+                               caller_type=derived_type,
+                               return_ctype=return_ctype,
+                               debug=debug,
+                               is_const=dbuff.get('_is_const', False))
+            if len(lbuff) > 1:
+                accessor_key = (module, symbol_original)
+                accessor = _accessor_cache.get(accessor_key)
                 if accessor is None:
                     path = []
                     for attr in lbuff[1:]:
                         attr = attr.strip()
                         if '(' in attr and ')' in attr:
                             name = attr.split('(')[0].strip()
-                            index = attr.split('(')[1].split(')')[0]
-                            index = eval(f'({index},)')
-                            index = tuple(i-1 for i in index)[::-1]
+                            index = tuple(int(i) for i in attr.split('(')[1].split(')')[0].split(','))
                             path.append(('indexed', name, index))
                         else:
                             path.append(('attr', attr))
@@ -1112,58 +1181,90 @@ class DL_DL(CDLL):
                                 res = getattr(res, spec[0])
                             elif kind == 'indexed':
                                 name, ind = spec
-                                res = getattr(res, name)[ind]
+                                lb = DL_DT._read_deferred(res.__address__+res._dict_dt[name]['_offset'], res._desc_spec, res._dict_dt[name]['_ndims'])[3][6::3] if res._dict_dt[name].get('_is_deferred') else res._dict_dt[name].get('_lbound', (1,)*res._dict_dt[name].get('_ndims', 0))
+                                res = getElement(getattr(res, name), ind, lb, name)
                         return res
                     _accessor_cache[accessor_key] = _accessor
                     accessor = _accessor
                 entity = accessor(entity)
             return entity
-        if module.strip():
-            mod = getattr(self.modules, module)
-            if symbol in mod:
-                ctype = mod[symbol].get('_type', ctype)
-                if mod[symbol].get('_is_pointer', False):
-                    try:
-                        _ptr = c_ulong.in_dll(self, fullname_symbol).value
-                    except:
-                        return None
-                    if not _ptr:
-                        return None
-                    if '_type' not in mod[symbol]:
-                        return None
-                    if return_ctype:
-                        return ctype.from_address(_ptr)
-                    else:
-                        return ctype.from_address(c_ulong.in_dll(self, fullname_symbol).value).value
-                else:
-                    entity = ctype.in_dll(self, fullname_symbol)
+        if len(lbuff) > 1:
+            raise RuntimeError(f' >>> DL_PY2F ERROR: "{symbol}" of module {module} is not of a derived type.')
+        if not isinstance(dbuff.get('_type'), type):
+            raise RuntimeError(f' >>> DL_PY2F ERROR: Type of "{symbol}" of module {module} is not supported.')
+        ctype = dbuff['_type']
+        if dbuff.get('_is_char') and (dbuff.get('_is_deferred_char') or dbuff.get('_length') is None):
+            raise RuntimeError(f' >>> DL_PY2F ERROR: Deferred-length character "{symbol}" of module {module} is not supported.')
+        if dbuff.get('_ndims') or dbuff.get('_dim'):
+            typestr  = getTypestr(dbuff)
+            strides  = None
+            readonly = False
+            if dbuff.get('_is_deferred'):
+                addr, esize, shape, ldesc = DL_DT._read_deferred(base_addr, dbuff['_desc_spec'], dbuff['_ndims'])
+                if not addr:
+                    return None
+                if esize and esize != dtype(typestr).itemsize:
+                    raise RuntimeError(f' >>> DL_PY2F ERROR: Element size {esize} of array "{symbol}" of module {module} does not match its type {typestr}.')
+                strides  = tuple(ldesc[8::3][::-1])
+                readonly = any(s != dtype(typestr).itemsize*prod(shape[:k]) and shape[k] > 1 for k, s in enumerate(ldesc[8::3]))
+                lbound   = ldesc[6::3]
             else:
-                print(f' >>> ERROR: Symbol {symbol} not found in module {module}!')
-                return
-        if return_ctype:
+                addr = base_addr
+                if dbuff.get('_dim'):
+                    shape = dbuff['_dim']
+                if not shape:
+                    raise RuntimeError(f' >>> DL_PY2F ERROR: Shape of array "{symbol}" of module {module} is not known.')
+            abuff = DL_DT._wrapper()
+            abuff.__array_interface__ = {'shape':tuple(shape[::-1]), 'strides':strides, 'data':(addr, readonly), 'typestr': f'<{typestr}'}
+            entity = array(abuff, copy=False)
+            if index:
+                return getElement(entity, index, lbound, symbol)
             return entity
-        else:
-            return entity.value
+        if dbuff.get('_is_pointer'):
+            base_addr = c_ulong.from_address(base_addr).value
+        if dbuff.get('_is_char'):
+            entity = (c_char*dbuff['_length']).from_address(base_addr)
+            return entity if return_ctype else entity.raw.decode()
+        entity = (selectcases[f'INTEGER{dbuff["_nbytes"]}'] if ctype == c_bool and return_ctype else ctype).from_address(base_addr)
+        return entity if return_ctype else entity.value
     def setValue(self, symbol, value, module='', debug=False):
         if module.strip():
-            mod = getattr(self.modules, module)
-            if symbol in mod:
-                _entry = mod[symbol]
-                ctype  = _entry.get('_type', c_int)
-                if isinstance(ctype, str):
-                    ctype = c_int
-                if ctype == c_int and isinstance(value, float):
-                    ctype = c_double
-                if _entry.get('_is_pointer') and '_type' not in _entry:
-                    return
-                entity = self.getValue(symbol, ctype, module=module, return_ctype=True, debug=debug)
-                setters.get(type(entity), self.setInt)(entity, value)
-        return
+            module = module.strip().lower()
+            symbol = symbol.strip().lower()
+            if '%' in symbol:
+                parent, _, member = symbol.rpartition('%')
+                return setattr(self.getValue(parent, module=module, debug=debug), member.strip(), value)
+            if '(' in symbol:
+                raise RuntimeError(f' >>> DL_PY2F ERROR: Element "{symbol}" of module {module} cannot be set by setValue.')
+            try:
+                mod = self.modules[module]
+            except KeyError:
+                mod = {}
+            if symbol not in mod:
+                raise _DL_AttributeError(f' >>> DL_PY2F ERROR: Module {module} does not have variable "{symbol}".')
+            _entry = mod[symbol]
+            if _entry.get('_is_const') or _entry.get('_is_proc'):
+                raise RuntimeError(f' >>> DL_PY2F ERROR: "{symbol}" of module {module} cannot be changed.')
+            entity = self.getValue(symbol, module=module, return_ctype=True, debug=debug)
+            if entity is None:
+                raise RuntimeError(f' >>> DL_PY2F ERROR: "{symbol}" of module {module} is not allocated or associated.')
+            if _entry.get('_type') == c_bool:
+                value = truevalues[mod['_compiler']]*array(value, dtype=bool)
+            if _entry.get('_is_char') and not _entry.get('_ndims'):
+                return self.setChar(addressof(entity), sizeof(entity), value)
+            if type(entity) not in setters:
+                raise RuntimeError(f' >>> DL_PY2F ERROR: "{symbol}" of module {module} cannot be assigned as a whole.')
+            setters[type(entity)](entity, value)
+        else:
+            raise RuntimeError(f' >>> DL_PY2F ERROR: The module of "{symbol}" must be given to setValue.')
     @staticmethod
     def setInt(entity, value):
-        lbuff = utils.ctypeutils.int2intarray(value)
+        try:
+            lbuff = struct.pack({ 1: 'b', 2: 'h', 4: 'i', 8: 'q' }[sizeof(entity)], value)
+        except struct.error:
+            raise RuntimeError(f' >>> DL_PY2F ERROR: Value {value!r} must be an integer within [{iinfo(f"i{sizeof(entity)}").min}, {iinfo(f"i{sizeof(entity)}").max}].') from None
         addr = addressof(entity)
-        for i in range(4):
+        for i in range(sizeof(entity)):
             memset(addr+i, lbuff[i], 1)
     @staticmethod
     def setLong(entity, value):
@@ -1187,7 +1288,7 @@ class DL_DL(CDLL):
         lbuff = utils.ctypeutils.bool2intarray(value)
         addr = addressof(entity)
         memset(addr, lbuff[0], 1)
-        for i in range(1,4):
+        for i in range(1, sizeof(entity)):
             memset(addr+i, 0, 1)
     @staticmethod
     def setFloat(entity, value):
@@ -1201,64 +1302,79 @@ class DL_DL(CDLL):
         addr = addressof(entity)
         for i in range(8):
             memset(addr+i, lbuff[i], 1)
+    @staticmethod
+    def setComplex(entity, value):
+        entity.re = complex(value).real
+        entity.im = complex(value).imag
+    @staticmethod
+    def setArray(entity, value):
+        if entity.dtype.kind == 'S' and not (isinstance(value, ndarray) and value.dtype == entity.dtype):
+            value = char.ljust(char.encode(value) if array(value).dtype.kind == 'U' else value, entity.itemsize)
+        value = array(value)
+        if value.ndim and value.shape != entity.shape:
+            raise RuntimeError(f' >>> DL_PY2F ERROR: Shape {value.shape} of the value does not match shape {entity.shape} of the array.')
+        if entity.dtype.kind == 'i' and value.dtype.kind in 'iu' and ((value < iinfo(entity.dtype).min).any() or (value > iinfo(entity.dtype).max).any()):
+            raise RuntimeError(f' >>> DL_PY2F ERROR: Values must be within [{iinfo(entity.dtype).min}, {iinfo(entity.dtype).max}] for an array of {entity.dtype}.')
+        copyto(entity, value)
     def parseAllModules(self, moddir, recursive=True, padding=True, overwrite=False, caller='', debug=False):
         if not hasattr(self, '_modules'):
             self._modules = self._DL_MOD(self, {'_name': '__modules__'})
         mods = self._modules
-        items = [(m, d) for (m, d) in mods.items() if isinstance(d, dict)]
         self._to_parse_all = False
-        if recursive:
-            for dir_full, subdirs, filenames in walk(moddir):
-                for filename in filenames:
-                    if debug:
-                        print(f' >>> Parsing {_clr._uW_}{path.join(dir_full, filename)}{_clr.CLR_}')
-                    filepath = path.join(dir_full, filename).strip()
-                    basename = utils.fileutils.getBaseName(path.basename(filepath))
-                    to_parse = True
-                    for m, d in items:
-                        if not isinstance(d, dict):
-                            continue
-                        f = d.get('_filename', '')
-                        if filename == f and basename == m and not overwrite:
-                            to_parse = False
-                            continue
-                    if to_parse:
-                        mod = self.parseModule(filepath, debug=debug)
-                        if mod is None:
-                            continue
-                        mods.update({mod['_name']:mod})
-                        object.__setattr__(mods, mod['_name'], mod)
-                        self._to_parse = True
-        else:
-            pass
+        for dir_full, subdirs, filenames in walk(moddir):
+            for filename in filenames:
+                if not filename.endswith('.mod'):
+                    continue
+                if debug:
+                    print(f' >>> Parsing {_clr._uW_}{path.join(dir_full, filename)}{_clr.CLR_}')
+                filepath = path.join(dir_full, filename).strip()
+                basename = utils.fileutils.getBaseName(path.basename(filepath))
+                to_parse = overwrite or not dict.__contains__(mods, basename)
+                if to_parse:
+                    try:
+                        mod = self.parseModule(filepath, padding=padding, debug=debug)
+                    except RuntimeError:
+                        print(f' >>> WARNING: Module file {filepath} cannot be parsed.')
+                        continue
+                    if mod is None:
+                        continue
+                    mods.update({mod['_name']:mod})
+                    object.__setattr__(mods, mod['_name'], mod)
+                    self._to_parse = True
+            if not recursive:
+                break
         return mods
     def parseModule(self, modpath, padding=True, debug=False):
         if not path.isfile(modpath):
             return
-        try:
-            with gzip.open(modpath) as fp:
-                fp.read()
-            return self._parseModuleGNU(modpath, padding=padding, debug=debug)
-        except:
-            pass
-        try:
-            with open(modpath, 'rb') as fp:
-                _hdr = fp.read(4)
-            if _hdr == b'\x0d\x00\x01\x00':
-                return self._parseModuleIntel(modpath, padding=padding, debug=debug)
-        except:
-            pass
-        try:
-            with open(modpath, 'r', encoding='utf-8-sig') as fp:
+        with open(modpath, 'rb') as fp:
+            _hdr = fp.read(4)
+        if _hdr[:2] == b'\x1f\x8b':
+            compiler, parser = 'gnu', self._parseModuleGNU
+        elif _hdr == b'\x0d\x00\x01\x00':
+            compiler, parser = 'intel', self._parseModuleIntel
+        else:
+            with open(modpath, 'r', encoding='utf-8-sig', errors='replace') as fp:
                 first = fp.readline().strip()
-                if first.startswith('V'):
-                    return self._parseModuleNV(modpath, padding=padding, debug=debug)
-                if first.startswith('!mod$'):
-                    return self._parseModuleLLVM(modpath, padding=padding, debug=debug)
-        except:
-            pass
-        return
+            if first.startswith('V'):
+                compiler, parser = 'nv', self._parseModuleNV
+            elif first.startswith('!mod$'):
+                compiler, parser = 'llvm', self._parseModuleLLVM
+            else:
+                raise RuntimeError(f' >>> DL_PY2F ERROR: {modpath} is not a module file of gfortran, ifx, Flang or nvfortran.')
+        try:
+            mod = parser(modpath, padding=padding, debug=debug)
+        except Exception as e:
+            raise RuntimeError(f' >>> DL_PY2F ERROR: Module file {modpath} cannot be parsed ({type(e).__name__}: {e}).') from e
+        mod.setdefault('_compiler', compiler)
+        for v in self._derived_types.get(mod['_name'], {}).values():
+            v.setdefault('_compiler', mod['_compiler'])
+        for v in mod.values():
+            if isinstance(v, dict) and isinstance(v.get('_value'), ndarray):
+                v['_value'].flags.writeable = False
+        return mod
     def _parseModuleGNU(self, modpath, padding=True, debug=False):
+        t0 = time()
         fortran_internals = [ '__vtab_', '__vtype_', '__def_init_', '__copy_', '__final_', '__convert' ]
         basename = utils.fileutils.getBaseName(path.basename(modpath))
         def _printSummary(_dbuff):
@@ -1271,23 +1387,23 @@ class DL_DL(CDLL):
                 if _k == '_title':
                     continue
                 if type(_v) is dict:
-                    print(f'\n Entry "{_clr._bC}{_clr._k}{_clr.CLR_}":')
+                    print(f'\n Entry "{_clr._bC}{_k}{_clr.CLR_}":')
                     len_keys = max([len(_) for _ in _v.keys()])
-                    fmt_keys = f'     {_clr._bY}' + '{_clr._kk:<' + f'{len_keys}' + '}' + f'{_clr.CLR_}'
+                    fmt_keys = f'     {_clr._bY}' + '{_kk:<' + f'{len_keys}' + '}' + f'{_clr.CLR_}'
                     for _kk, _vv in _v.items():
                         if _kk.startswith('_'):
                             if type(_vv) is int:
-                                fmt_vv = f': {_clr._bM_b}'+'{_clr._vv}'+f'{_clr.CLR_}'
+                                fmt_vv = f': {_clr._bM_b}'+'{_vv}'+f'{_clr.CLR_}'
                             elif type(_vv) is bool:
-                                fmt_vv = f': {_clr._G}'+'{_clr._vv}'+f'{_clr.CLR_}'
+                                fmt_vv = f': {_clr._G}'+'{_vv}'+f'{_clr.CLR_}'
                             elif type(_vv) is str:
-                                fmt_vv = f': {_clr._C}'+"'{_clr._vv}'"+f'{_clr.CLR_}'
+                                fmt_vv = f': {_clr._C}'+"'{_vv}'"+f'{_clr.CLR_}'
                             elif isinstance(_SimpleCData, type(_vv)):
-                                fmt_vv = f': {_clr._R}'+'{_clr._vv}'+f'{_clr.CLR_}'
+                                fmt_vv = f': {_clr._R}'+'{_vv}'+f'{_clr.CLR_}'
                             else:
-                                fmt_vv = ': {_clr._vv}'
+                                fmt_vv = ': {_vv}'
                             print(f'{fmt_keys+fmt_vv}'.format(_kk=_kk, _vv=_vv))
-                    fmt_keys += ': {_clr._vv}'
+                    fmt_keys += ': {_vv}'
                     for _kk, _vv in _v.items():
                         if not _kk.startswith('_'):
                             if type(_vv) is dict:
@@ -1297,74 +1413,33 @@ class DL_DL(CDLL):
                                         print(' '*(len_keys+7), end='')
                                     if type(_vvv) is int:
                                         if _kkk == '_offset':
-                                            print(f'''{_clr._bC}{"'"+_kkk+"'":17s}{_clr.CLR_}: {_clr._bY_r}{_clr._vvv}{_clr.CLR_}''')
+                                            print(f'''{_clr._bC}{"'"+_kkk+"'":17s}{_clr.CLR_}: {_clr._bY_r}{_vvv}{_clr.CLR_}''')
                                         else:
-                                            print(f'''{_clr._C}{"'"+_kkk+"'":17s}{_clr.CLR_}: {_clr._M}{_clr._vvv}{_clr.CLR_}''')
+                                            print(f'''{_clr._C}{"'"+_kkk+"'":17s}{_clr.CLR_}: {_clr._M}{_vvv}{_clr.CLR_}''')
                                     elif type(_vvv) is bool:
-                                        print(f'''{_clr._C}{"'"+_kkk+"'":17s}{_clr.CLR_}: {_clr._G}{_clr._vvv}{_clr.CLR_}''')
+                                        print(f'''{_clr._C}{"'"+_kkk+"'":17s}{_clr.CLR_}: {_clr._G}{_vvv}{_clr.CLR_}''')
                                     elif type(_vvv) is str:
-                                        print(f'''{_clr._C}{"'"+_kkk+"'":17s}{_clr.CLR_}: {_clr._bY}{_clr._vvv}{_clr.CLR_}''')
+                                        print(f'''{_clr._C}{"'"+_kkk+"'":17s}{_clr.CLR_}: {_clr._bY}{_vvv}{_clr.CLR_}''')
                                     elif type(_vvv) is tuple:
-                                        print(f'''{_clr._C}{"'"+_kkk+"'":17s}{_clr.CLR_}: {_clr._vvv}''')
+                                        print(f'''{_clr._C}{"'"+_kkk+"'":17s}{_clr.CLR_}: {_vvv}''')
                                     elif isinstance(_SimpleCData, type(_vvv)):
-                                        print(f'''{_clr._C}{"'"+_kkk+"'":17s}{_clr.CLR_}: {_clr._bGbE}{_clr._vvv}{_clr.CLR_}''')
+                                        print(f'''{_clr._C}{"'"+_kkk+"'":17s}{_clr.CLR_}: {_clr._bGbE}{_vvv}{_clr.CLR_}''')
                                     else:
-                                        print(f'''{_clr._C}{"'"+_kkk+"'":17s}{_clr.CLR_}: {_clr._R}{_clr._vvv}{_clr.CLR_}''')
+                                        print(f'''{_clr._C}{"'"+_kkk+"'":17s}{_clr.CLR_}: {_clr._R}{_vvv}{_clr.CLR_}''')
                             else:
                                 print(f'{fmt_keys}'.format(_kk=_kk, _vv=_vv))
                 else:
-                    print(f'\n Entry "{_clr._k}": {_clr._v}')
+                    print(f'\n Entry "{_k}": {_v}')
             print(f'\n >>> Total time used: {time()-t0} s\n')
-        def _recalcOffset(_dict_member, _sizes, _offset, _padding):
-            if not _dict_member.get('_is_pending', False):
-                return _offset, False
-            _ndims = int(_dict_member.get('_ndims', 0) or 0)
-            if _ndims:
-                if _dict_member.get('_is_deferred', False):
-                    if '_stride' not in _dict_member or '_size' not in _dict_member:
-                        return _offset, False
-                    _stride = _dict_member['_stride']
-                    _size   = _dict_member['_size']
-                    _residue = (sum(_sizes)%_stride) if _stride else 0
-                    _pad = 0
-                    if _dict_member.get('_is_char', False):
-                        if _padding and _residue:
-                            _pad = abs(_stride - _residue)
-                    else:
-                        if _residue and _size > _residue:
-                            _pad = abs(_stride - _residue)
-                    if _pad and _sizes:
-                        _sizes[-1] += _pad
-                        _dict_member.update({'_padded': _pad, '_is_padded': True})
-                    _offset += (_sizes[-1] if _sizes else 0)
-                    _dict_member.update({'_offset': _offset})
-                    _sizes += [40 + 24*_ndims]
-                    _dict_member.pop('_is_pending', None)
-                    return _offset, True
-                if not _dict_member.get('_dim', None) or '_size' not in _dict_member:
-                    return _offset, False
-                _offset += (_sizes[-1] if _sizes else 0)
-                _dict_member.update({'_offset': _offset})
-                _sizes += [_dict_member['_size'] * prod(_dict_member['_dim'])]
-                _dict_member.pop('_is_pending', None)
-                return _offset, True
-            if '_size' not in _dict_member:
-                return _offset, False
-            _offset += (_sizes[-1] if _sizes else 0)
-            _sizes += [_dict_member['_size']]
-            _dict_member.update({'_offset': _offset})
-            _dict_member.pop('_is_pending', None)
-            return _offset, True
         dbuff = self._DL_MOD(self, {'_name':basename})
         indices2entries = {}
         _instances_derived_types = {}
-        with gzip.open(modpath) as mod, open(f'._dl_py2f_{basename}.txt', 'w') as fp:
-            sbuff = ' '.join(mod.read().decode().replace('()', '').replace('\'\'', '').split())
+        with gzip.open(modpath) as mod, open(f'._dl_py2f_{basename}.txt' if debug else os.devnull, 'w') as fp:
+            sbuff = re.sub("('[^']*(?:''[^']*)*')|  +", lambda m: "'"+m.group(1)[1:-1].replace("''", '\\x27').replace('(', '\\x28').replace(')', '\\x29')+"'" if m.group(1) else ' ', mod.read().decode().replace('\n', ' ')).replace('()', '').strip()
             fp.write('DL_PY2F\nLegend to hierarchies:\n')
             fp.write('{[(⟨⟪<“”>⟫⟩)]}\n\n')
             is_done    = True
             depth  = 0
-            offset = 0
             sbuff0 = ''
             sbuff1 = ''
             sbuff2 = ''
@@ -1373,10 +1448,10 @@ class DL_DL(CDLL):
             sbuff5 = ''
             sbuff6 = ''
             sbuff7 = ''
-            sizes  = []
             types2ids   = {}
             ids2types   = {}
-            types2sizes = {'_tb_procedure':0}
+            commons     = {}
+            chains      = {}
             for ic, c in enumerate(sbuff):
                 if c == '(':
                     depth += 1
@@ -1399,24 +1474,23 @@ class DL_DL(CDLL):
                             lsbuff1 = sbuff1.replace('(','').replace(')','').strip().split()
                             index = int(lsbuff1[0])
                             entry = lsbuff1[1].strip("'")
-                            if len(lsbuff1) == 4:
-                                module = lsbuff1[2].strip("'")
-                            elif len(lsbuff1) == 3:
-                                module = ''
+                            module, label = [ _.strip("'").encode().decode('unicode_escape') for _ in lsbuff1[2:4] ]
                         except:
                             if is_done:
                                 entry = sbuff1.replace('(','').replace(')','').strip()
                                 module = ''
+                                label  = ''
                         is_internal = any([entry.startswith(x) for x in fortran_internals])
                         is_internal += entry.lower().strip() in [ 'c_ptr', 'c_funptr' ]
                         if is_internal:
+                            ids2types.update({index:c_void_p})
+                        is_internal += not module
+                        if is_internal:
                             fp.write('\n    [')
                             continue
-                        if entry.islower():
-                            if entry in dbuff and is_done:
-                                entry += f'_{index}'
-                        else:
-                            entry = entry.lower()
+                        entry = entry.lower()
+                        if entry in dbuff and is_done:
+                            entry += f'_{index}'
                         if entry:
                             self.__entry = entry
                             if is_done:
@@ -1429,11 +1503,11 @@ class DL_DL(CDLL):
                                     if module not in self.__modules:
                                         self.__modules += [ module ]
                                     dict_entry.update({'_module':module})
+                                if label:
+                                    dict_entry.update({'_block_symbol':label})
                             indices2entries.update({index:entry.lower()})
-                            size = 0
-                            stride = 0
-                            sizes = []
                             procedures = {}
+                            dict_member = {}
                             fp.write('\n    [')
                         else:
                             fp.write('\n    [')
@@ -1460,13 +1534,13 @@ class DL_DL(CDLL):
                                 except:
                                     pass
                             if len(lbuff3) == 6:
-                                if lbuff3[0] == 'CHARACTER' and lbuff3[-1] == 'CHARACTER':
+                                if lbuff3[0]+lbuff3[1] == 'CHARACTER1' and lbuff3[-1] == 'CHARACTER':
                                     dict_entry.update({'_is_char':True})
                                     dict_entry.update({'_type':selectcases[lbuff3[0]+lbuff3[1]]})
                                     dict_entry.update({'_length': int(lbuff3[1].strip("'"))})
                         else:
                             if len(lbuff3) == 6:
-                                if lbuff3[0] == 'CHARACTER' and lbuff3[-1] == 'CHARACTER':
+                                if lbuff3[0]+lbuff3[1] == 'CHARACTER1' and lbuff3[-1] == 'CHARACTER':
                                     dict_entry.update({'_is_char':True})
                                     dict_entry.update({'_type':selectcases[lbuff3[0]+lbuff3[1]]})
                                     dict_entry.update({'_length': int(lbuff3[1].strip("'"))})
@@ -1523,9 +1597,8 @@ class DL_DL(CDLL):
                             if lbuff5[-1] == 'EXPLICIT':
                                 dict_member.update({'_ndims':int(lbuff5[0])})
                                 dict_member.update({'_lbuff': []})
-                                dict_member.update({'_forced_pad':True})
                         elif len(lbuff5) == 6:
-                            if lbuff5[0] == 'CHARACTER' and lbuff5[-1] == 'CHARACTER':
+                            if lbuff5[0]+lbuff5[1] == 'CHARACTER1' and lbuff5[-1] == 'CHARACTER':
                                 dict_member.update({'_is_char':True})
                                 dict_member.update({'_type':selectcases[lbuff5[0]+lbuff5[1]]})
                                 dict_member.update({'_length': int(lbuff5[1].strip("'"))})
@@ -1540,9 +1613,6 @@ class DL_DL(CDLL):
                                     dict_member.update({'_nbytes': nbytes})
                                     dict_member.update({'_size'  : nbytes})
                                     dict_member.update({'_stride': nbytes})
-                                    types2sizes.update({dt: nbytes})
-                                    if dict_member.get('_is_pending', False):
-                                        offset, offset_done = _recalcOffset(dict_member, sizes, offset, padding)
                         else:
                             pass
                         fp.write('\n                    <')
@@ -1558,16 +1628,19 @@ class DL_DL(CDLL):
                         sbuff1 = ''
                     elif depth == 1:
                         sbuff1 = ''
+                        lbuff2 = sbuff2.split()
+                        if len(lbuff2) == 5 and lbuff2[0].startswith("'") and lbuff2[1].isdigit():
+                            commons.update({int(lbuff2[1]):lbuff2[4].strip("'") or lbuff2[0].strip("'")+'_'})
                         if is_internal:
                             fp.write('\n    ]')
                             continue
+                        if chains.get(index, 0) is None and len(lbuff2) > 1:
+                            chains.update({index:int(lbuff2[1])})
                         if entry:
-                            types2sizes.update({entry:sum(sizes)})
                             if 'MODULE' in sbuff3:
                                 dict_entry.update({'_is_module':True})
                         else:
                             is_type    = False
-                        offset = 0
                         try:
                             if is_done and entry and not is_internal:
                                 dbuff.update({entry:dict_entry})
@@ -1580,6 +1653,8 @@ class DL_DL(CDLL):
                             sbuff3 = ''
                             fp.write('\n        )')
                             continue
+                        if chains.get(index, 0) is None and len(sbuff2.split()) > 1:
+                            chains.update({index:int(sbuff2.split()[1])})
                         sbuff2 = ''
                         lbuff3 = sbuff3.split()
 #                        self.__printSbuff(sbuff3, sbuff=3, depth=2, entry='arr03_of_int', debug=debug)
@@ -1594,6 +1669,8 @@ class DL_DL(CDLL):
                             if 'ALLOCATABLE' in lbuff3:
                                 dict_entry.update({'_is_pointer':True,
                                                    '_is_allocatable':True})
+                            if 'IN_COMMON' in lbuff3:
+                                chains.update({index:None})
                         if 'PROCEDURE' in lbuff3 and 'PROC_POINTER' in lbuff3:
                             dict_entry.update({'_is_var': True,
                                                '_is_pointer': True,
@@ -1604,16 +1681,16 @@ class DL_DL(CDLL):
                                 if lbuff3[0] + lbuff3[1] in selectcases:
                                     dt = selectcases[lbuff3[0]+lbuff3[1]]
                                     dict_entry.update({'_type':dt})
-                            if len(lbuff3) == 2 and lbuff3[1].startswith("'") and lbuff3[1].endswith("'"):
-                                hexadecimal = lbuff3[1].strip("'")
+                            if len(lbuff3) == 2+(dict_entry.get('_type') in [ c_complex4, c_complex8 ]) and all(_.startswith("'") and _.endswith("'") for _ in lbuff3[1:]) and '_type' in dict_entry:
+                                hexadecimal = ' '.join(lbuff3[1:]).replace("'", '')
                                 value = self.hexadecimal2number(hexadecimal, dict_entry['_type'])
                                 dict_entry.update({'_value':value})
-                                object.__setattr__(dbuff, entry, value)
                             if dict_entry.get('_is_char', False):
                                 if len(sbuff3.split("'")) == 3:
                                     dict_entry.update({'_length':int(lbuff3[1])})
-                                    dict_entry.update({'_value':sbuff3.split("'")[-2][:dict_entry['_length']]})
-                                    object.__setattr__(dbuff, entry, dict_entry['_value'])
+                                    dict_entry.update({'_value':sbuff3.split("'")[-2].encode().decode('unicode_escape')[:dict_entry['_length']]})
+                                if 'DEFERRED_CL' in lbuff3:
+                                    dict_entry.update({'_is_deferred_char':True})
                         if len(lbuff3) > 1:
                             if lbuff3[0] == 'DERIVED':
                                 dict_entry.update({'_is_derived':True})
@@ -1625,17 +1702,18 @@ class DL_DL(CDLL):
                             if lbuff3[0]+lbuff3[1] in selectcases:
                                 dt = selectcases[lbuff3[0]+lbuff3[1]]
                                 dict_entry.update({'_type':dt})
-                                types2sizes.update({dt:int(lbuff3[1])})
+                                if lbuff3[0] != 'CHARACTER':
+                                    dict_entry.update({'_nbytes':int(lbuff3[1])*(2 if lbuff3[0] == 'COMPLEX' else 1)})
                             if 'DEFERRED' in lbuff3:
                                 dict_entry.update({'_is_deferred':True})
                                 dict_entry.update({'_ndims':int(lbuff3[0])})
+                                dict_entry.update({'_desc_spec':_GNU_DESC_SPEC})
                         if dict_entry.get('_is_const', True):
                             if dict_entry.get('_type', None) == c_bool:
                                 if len(lbuff3) == 2:
                                     hexadecimal = lbuff3[-1]
                                     value = self.hexadecimal2number(hexadecimal, dict_entry['_type'])
                                     dict_entry.update({'_value':value})
-                                    object.__setattr__(dbuff, entry, value)
                         fp.write('\n        )')
                         try:
                             index_derived_type = int(sbuff3.partition('DERIVED')[2].split()[0])
@@ -1656,14 +1734,17 @@ class DL_DL(CDLL):
                         if dict_entry.get('_ndims', 0):
                             if dict_entry.get('_is_const', False):
                                 if len(lbuff4) == dict_entry['_ndims']:
-                                    shape = [ int(_.strip("'")) for _ in lbuff4 ][::-1]
-                                    if all(shape):
+                                    shape = [ int(_.strip("'")) for _ in lbuff4 ]
+                                    if all(shape) and len(dict_entry['_lbuff']) == prod(shape):
                                         dict_entry.update({'_dim':tuple(shape)})
                                         dict_entry.update({'_value': full((len(dict_entry['_lbuff']),),
                                                                           dict_entry['_lbuff'],
-                                                                          dtype=dict_entry['_type']).reshape(shape, order='C')})
+                                                                          dtype=f'S{dict_entry["_length"]}' if dict_entry.get('_is_char') else typestrs.get(dict_entry['_type'], dict_entry['_type'])).reshape(shape[::-1], order='C')})
                                         dict_entry.pop('_lbuff')
-                                        object.__setattr__(dbuff, entry, dict_entry['_value'])
+                                if len(lbuff4) == 2 and lbuff4[0] == '0' and lbuff4[1].strip("'").lstrip('+-').isdigit() and len(dict_entry.setdefault('_bounds', [])) < 2*dict_entry['_ndims']:
+                                    dict_entry['_bounds'] += [ int(lbuff4[1].strip("'")) ]
+                                    if len(dict_entry['_bounds']) == 2*dict_entry['_ndims']:
+                                        dict_entry.update({'_lbound':tuple(dict_entry['_bounds'][::2]), '_dim':tuple(u-l+1 for l, u in zip(dict_entry['_bounds'][::2], dict_entry['_bounds'][1::2]))})
                             else:
                                 if len(lbuff4) == 2 and lbuff4[1].startswith("'") and lbuff4[1].endswith("'"):
                                     _token = lbuff4[-1].strip("'")
@@ -1676,7 +1757,7 @@ class DL_DL(CDLL):
                                     if not len(dict_entry['_lbuff'])%2:
                                         dict_entry.update({'_dim':tuple(dict_entry['_lbuff'][i*2+1]-dict_entry['_lbuff'][i*2]+1 for i in range(len(dict_entry['_lbuff'][::2])))})
                                         if len(dict_entry['_dim']) == dict_entry['_ndims']:
-                                            dict_entry.pop('_lbuff')
+                                            dict_entry.update({'_lbound':tuple(dict_entry.pop('_lbuff')[::2])})
                         try:
                             name_member
                         except UnboundLocalError:
@@ -1687,140 +1768,6 @@ class DL_DL(CDLL):
                             continue
                         if not name_member.strip():
                             continue
-                        if dict_member.get('_ndims', 0):
-                            need_dim = (not dict_member.get('_is_deferred', False))
-                            dict_member.update({'_forced_pad':True})
-                            if dict_member.get('_is_deferred', False):
-                                if dict_member.get('_is_char', False):
-                                    residue = sum(sizes)%dict_member['_stride']
-                                    if padding and residue:
-                                        if debug > 1:
-                                            print(f' >>> {_clr._bW}Padding{_clr.CLR_} {_clr._bC}{entry}%{_clr.CLR_}{_clr._bY}{name_member}{_clr.CLR_} by {_clr._bM}{dict_member["_stride"]-residue}{_clr.CLR_}:')
-                                        pad = abs(dict_member['_stride'] - residue)
-                                        sizes[-1] += pad
-                                        dict_member.update({'_padded':pad})
-                                        dict_member.update({'_is_padded':True})
-                                    try:
-                                        offset += sizes[-1]
-                                    except IndexError:
-                                        offset += 0
-                                else:
-                                    residue = sum(sizes)%dict_member['_stride']
-                                    if residue and dict_member['_size'] > residue:
-                                        if debug > 1 and not is_internal:
-                                            print(f' >>> {_clr._bW}Padding{_clr.CLR_} {_clr._bC}{entry}%{_clr.CLR_}{_clr._bY}{name_member}{_clr.CLR_} by {_clr._bM}{dict_member["_stride"]-residue}{_clr.CLR_} bytes:')
-                                            print(f' >>>     Size: {_clr._bM}{dict_member["_size"]}{_clr.CLR_}, Stride: {_clr._bM}{dict_member["_stride"]}{_clr.CLR_}, Residue: {_clr._bM}{residue}{_clr.CLR_}')
-                                        pad = abs(dict_member['_stride'] - residue)
-                                        sizes[-1] += pad
-                                        dict_member.update({'_is_padded':True})
-                                        dict_member.update({'_padded':pad})
-                                    try:
-                                        offset += sizes[-1]
-                                    except IndexError:
-                                        offset += 0
-                                dict_member.update({'_offset':offset})
-                                sizes += [40+24*dict_member['_ndims']]
-                            else:
-                                if dict_member.get('_is_char', False):
-                                    try:
-                                        offset += sizes[-1]
-                                    except IndexError:
-                                        offset += 0
-                                    sizes += [dict_member['_size']*prod(dict_member['_dim'])]
-                                else:
-                                    dict_member.update({'_forced_pad':True})
-                                    if padding and dict_member['_stride'] and dict_member['_size']:
-                                        residue = sum(sizes)%dict_member['_stride']
-                                        if residue and dict_member['_size'] > residue:
-                                            if debug > 1 and not is_internal:
-                                                print(f' >>> {_clr._bW}Padding{_clr.CLR_} {_clr._bC}{entry}%{_clr.CLR_}{_clr._bY}{name_member}{_clr.CLR_} by {_clr._bM}{dict_member["_stride"]-residue}{_clr.CLR_} bytes:')
-                                                print(f' >>>     Size: {_clr._bM}{dict_member["_size"]}{_clr.CLR_}, Stride: {_clr._bM}{dict_member["_stride"]}{_clr.CLR_}, Residue: {_clr._bM}{residue}{_clr.CLR_}')
-                                            pad = abs(dict_member['_stride'] - residue)
-                                            sizes[-1] += pad
-                                            dict_member.update({'_is_padded':True})
-                                            dict_member.update({'_padded':pad})
-                                    try:
-                                        offset += sizes[-1]
-                                    except IndexError:
-                                        offset += 0
-                                    sizes += [dict_member['_size']*prod(dict_member['_dim'])]
-                        else:
-                            if dict_member.get('_is_char', False):
-                                if dict_member.get('_is_deferred_char', False):
-                                    residue = sum(sizes)%dict_member['_stride']
-                                    if padding and residue:
-                                        if debug > 1:
-                                            print(f' >>> {_clr._bW}Padding{_clr.CLR_} {_clr._bC}{entry}.{_clr.CLR_}{_clr._bY}{name_member}{_clr.CLR_} by {_clr._bM}{stride-residue}{_clr.CLR_}:')
-                                        pad = abs(dict_member['_stride'] - residue)
-                                        sizes[-1] += pad
-                                        dict_member.update({'_is_padded':True})
-                                        dict_member.update({'_padded':pad})
-                                    try:
-                                        offset += sizes[-1]
-                                    except:
-                                        offset += 0
-                                    sizes += [8]
-                                else:
-                                    try:
-                                        offset += sizes[-1]
-                                    except IndexError:
-                                        offset += 0
-                                    sizes += [dict_member['_size']]
-                                dict_member.update({'_offset':offset})
-                            else:
-                                no_padding = False
-                                if all([ s==4 for s in sizes ]):
-                                    no_padding = True
-                                if dict_member.get('_is_pointer', False):
-                                    dict_member.update({'_stride':8})
-                                    dict_member.update({'_size':8})
-                                    residue = sum(sizes)%dict_member['_stride']
-                                    if padding and residue and not no_padding:
-                                        if debug > 1:
-                                            print(f' >>> {_clr._bW}Padding{_clr.CLR_} {_clr._bY}{entry}.{_clr.CLR_}{_clr._bR}{name_member}{_clr.CLR_} by {_clr._bM}{stride-residue}{_clr.CLR_}:')
-                                        pad = abs(dict_member['_stride'] - residue)
-                                        sizes[-1] += pad
-                                        dict_member.update({'_is_padded':True})
-                                        dict_member.update({'_padded':pad})
-                                else:
-                                    if dict_member.get('_is_derived', False):
-                                        dict_member.update({'_is_pointer':False})
-                                        dict_member.update({'_forced_pad':True})
-                                        dict_member.update({'_stride':8})
-                                        dict_member.update({'_size':8})
-                                        residue = sum(sizes)%dict_member['_stride']
-                                        if padding and residue:
-                                            pad = abs(dict_member['_stride'] - residue)
-                                            sizes[-1] += pad
-                                            dict_member.update({'_is_padded':True})
-                                            dict_member.update({'_padded':pad})
-                                            if debug > 1:
-                                                print(f' >>> {_clr._bW}Padding{_clr.CLR_} {_clr._bY}{entry}%{_clr.CLR_}{_clr._bR}{name_member}{_clr.CLR_} by {_clr._bM}{pad}{_clr.CLR_} bytes:')
-                                    else:
-                                        if ('_stride' not in dict_member) or ('_size' not in dict_member):
-                                            dict_member['_is_pending'] = True
-                                            dict_member.setdefault('_offset', offset)
-                                            dict_member['_name'] = name_member
-                                            sbuff3 = ''
-                                            sbuff4 = ''
-                                            continue
-                                        residue = sum(sizes)%dict_member['_stride']
-                                        if residue and dict_member['_size'] > residue and not all([ s==4 for s in sizes ]):
-                                            pad = abs(dict_member['_stride'] - residue)
-                                            sizes[-1] += pad
-                                            dict_member.update({'_is_padded':True})
-                                            dict_member.update({'_padded':pad})
-                                            if debug > 1 and not is_internal:
-                                                print(f' >>> {_clr._bW}Padding{_clr.CLR_} {_clr._bC}{entry}%{_clr.CLR_}{_clr._bY}{name_member}{_clr.CLR_} by {_clr._bM}{pad}{_clr.CLR_} bytes:')
-                                                print(f' >>>     Size: {_clr._bM}{size}{_clr.CLR_}, Stride: {_clr._bM}{dict_member["_stride"]}{_clr.CLR_}, Residue: {_clr._bM}{residue}{_clr.CLR_}')
-                                try:
-                                    offset += sizes[-1]
-                                except IndexError:
-                                    offset += 0
-                                sizes += [dict_member['_size']]
-                                if debug > 1 and not is_internal:
-                                    print(f' >>> {_clr._bC}{entry}.{_clr.CLR_}{_clr._bY}{name_member}{_clr.CLR_} offset: {_clr._bM}{offset}{_clr.CLR_}')
-                        dict_member.update({'_offset': offset})
                         fp.write(f'\n            ⟩')
                         name_member = ''
                     elif depth == 4:
@@ -1837,8 +1784,6 @@ class DL_DL(CDLL):
                             sbuff5 = ''
                             fp.write('\n                ⟫')
                             continue
-                        if not name_member.strip() and dict_member.get('_name'):
-                            name_member = dict_member['_name']
                         if len(lbuff5) == 0:
                             pass
                         elif len(lbuff5) == 6:
@@ -1851,17 +1796,10 @@ class DL_DL(CDLL):
                                 dict_member.update({'_nbytes': nbytes})
                                 dict_member.update({'_size'  : nbytes})
                                 dict_member.update({'_stride': nbytes})
-                                types2sizes.update({dt       : nbytes})
                             else:
-                                if lbuff5[0] == 'DERIVED' and lbuff5[-1] == 'DERIVED':
+                                if lbuff5[0] in [ 'DERIVED', 'CLASS' ] and lbuff5[-1] == lbuff5[0]:
                                     dict_member.update({'_type_id':int(lbuff5[1])})
                                     dict_member.update({'_is_derived':True})
-                                    dict_member.update({'_forced_pad':True})
-                                    dict_member.update({'_size':8})
-                                    dict_member.update({'_stride':8})
-                                if lbuff5[0] == 'CLASS' and lbuff5[-1] == 'CLASS':
-                                    dict_member.update({'_size':8})
-                                    dict_member.update({'_stride':8})
                         else:
                             if 'PROC_POINTER' in lbuff5 or lbuff5[0] == 'PROCEDURE':
                                 nbytes = sizeof(c_void_p)
@@ -1870,7 +1808,6 @@ class DL_DL(CDLL):
                                 dict_member.update({'_nbytes': nbytes})
                                 dict_member.update({'_size'  : nbytes})
                                 dict_member.update({'_stride': nbytes})
-                                types2sizes.update({c_void_p : nbytes})
                         if dict_entry.get('_is_char', False):
                             if len(lbuff5) == 2:
                                 if lbuff5[1].startswith("'") and lbuff5[1].endswith("'"):
@@ -1878,25 +1815,16 @@ class DL_DL(CDLL):
                         if dict_member.get('_is_char', False):
                             if sbuff5.strip() == 'DEFERRED_CL':
                                 dict_member.update({'_is_deferred_char':True})
-                                dict_member.update({'_stride':8})
-                                dict_member.update({'_size':8})
                             if len(lbuff5) == 3:
                                 if lbuff5[-1] == 'DEFERRED':
                                     dict_member.update({'_ndims':int(lbuff5[0])})
                                     dict_member.update({'_is_deferred':True})
-                                    dict_member.update({'_forced_pad':True})
-                                    dict_member.update({'_is_deferred_char': True})
-                                    dict_member.setdefault('_stride', 8)
-                                    dict_member.setdefault('_size', 8)
-                            if dict_member.get('_is_deferred', False):
-                                if lbuff5[-1] == 'POINTER':
-                                    dict_member.update({'_is_pointer':True})
                             if not dict_member.get('_is_deferred_char', False):
                                 if len(sbuff5.split("'")[0].split()) == 2:
                                     try:
                                         if int(int(lbuff5[1])) != dict_member.get('_length', -1):
                                             print(f'\n >>> WARNING: Character length {name_member} goes wrong!')
-                                        dict_member.update({'_value':sbuff5.split("'")[-2][:dict_member['_length']]})
+                                        dict_member.update({'_value':sbuff5.split("'")[-2].encode().decode('unicode_escape')[:dict_member['_length']]})
                                     except:
                                         pass
                         else:
@@ -1904,12 +1832,11 @@ class DL_DL(CDLL):
                                 if lbuff5[-1] == 'DEFERRED':
                                     dict_member.update({'_is_deferred':True})
                                     dict_member.update({'_ndims':int(lbuff5[0])})
-                                if lbuff5[-1] == 'POINTER':
-                                    dict_member.update({'_is_pointer':True})
-                        if dict_member.get('_is_pending', False):
-                            offset, offset_done = _recalcOffset(dict_member, sizes, offset, padding)
-                            if offset_done and '_offset' not in dict_member:
-                                raise RuntimeError(f' >>> DL_F2PY ERROR: _offset missing for {entry}%{kk if "kk" in locals() else name_member}')
+                        if 'POINTER' in lbuff5:
+                            dict_member.update({'_is_pointer':True})
+                        if 'ALLOCATABLE' in lbuff5:
+                            dict_member.update({'_is_pointer':True,
+                                                '_is_allocatable':True})
                         sbuff5 = ''
                         fp.write('\n                ⟫')
                     elif depth == 5:
@@ -1920,10 +1847,13 @@ class DL_DL(CDLL):
                         sbuff5 = ''
                         lbuff6 = sbuff6.split()
 #                        self.__printSbuff(sbuff6, sbuff=6, depth=5, entry='arr03_of_int', debug=debug)
-                        if dict_entry.get('_is_const', False) and dict_entry.get('_ndims', 0):
+                        if dict_entry.get('_is_const', False) and dict_entry.get('_ndims', 0) and '_lbuff' in dict_entry and '_type' in dict_entry:
                             dt = lbuff4
-                            hexadecimal = sbuff6.split()[-1].strip("'")
-                            value = self.hexadecimal2number(hexadecimal, dict_entry['_type'])
+                            if dict_entry.get('_is_char', False):
+                                value = sbuff6.split("'")[-2].encode().decode('unicode_escape')
+                            else:
+                                hexadecimal = ' '.join(sbuff6.split()[1:]).replace("'", '')
+                                value = self.hexadecimal2number(hexadecimal, dict_entry['_type'])
                             dict_entry['_lbuff'] += [ value ]
                         if dict_entry.get('_no_member', False):
                             dict_member = {}
@@ -1941,9 +1871,7 @@ class DL_DL(CDLL):
                                         if not len(dict_member['_lbuff'])%2:
                                             dict_member.update({'_dim':tuple(dict_member['_lbuff'][i*2+1]-dict_member['_lbuff'][i*2]+1 for i in range(len(dict_member['_lbuff'][::2])))})
                                             if len(dict_member['_dim']) == dict_member.get('_ndims', 0):
-                                                dict_member.pop('_lbuff', None)
-                            if dict_member.get('_is_pending', False):
-                                offset, offset_done = _recalcOffset(dict_member, sizes, offset, padding)
+                                                dict_member.update({'_lbound':tuple(dict_member.pop('_lbuff')[::2])})
                         fp.write('\n                    >')
                         sbuff6 = ''
                     elif depth == 6:
@@ -1957,10 +1885,6 @@ class DL_DL(CDLL):
                             if len(lbuff7) == 8 and lbuff7[-1].startswith("'") and lbuff7[-1].endswith("'"):
                                 dict_member.update({'_length': int(lbuff7[-1].strip("'"))})
                                 dict_member.update({'_size'  : int(lbuff7[-1].strip("'"))})
-                                if dict_member.get('_is_pending', False):
-                                    offset, offset_done = _recalcOffset(dict_member, sizes, offset, padding)
-                                    if offset_done and '_offset' not in dict_member:
-                                        raise RuntimeError(f' >>> DL_F2PY ERROR: _offset missing for pending char: {entry}%{name_member}')
                         fp.write('\n                        ”')
                         sbuff7 = ''
                     else:
@@ -1985,8 +1909,6 @@ class DL_DL(CDLL):
                     else:
                         sbuff7 += c
         for k, v in _instances_derived_types.items():
-            if is_internal:
-                continue
             if type(v) is int:
                 tmp = indices2entries.get(v, None)
                 if tmp:
@@ -1998,144 +1920,76 @@ class DL_DL(CDLL):
                 if v.get('_is_derived', False):
                     derived_types.update({k:v})
         self._derived_types.update({basename:derived_types})
-        def _findDerivedTypes(self, _type, _padding):
-            _size_type = types2sizes[_type]
-            for x in fortran_internals:
-                if entry.startswith(x):
-                    return 0
-            if _type == '_tb_procedure':
-                return 0
-            for _k, _dict_subtype in dbuff[_type].items():
-                if _k == '_tb_procedures':
+        def _findDerivedTypes(self, dict_type, _padding):
+            if '_size_chunk' in dict_type:
+                return dict_type['_size_chunk']
+            _size_type = 0
+            dict_type.update({'_align':1})
+            for _k, _dict_subtype in dict_type.items():
+                if type(_dict_subtype) is not dict:
                     continue
-                if type(_dict_subtype) is dict:
-                    _subtype = ids2types.get(_dict_subtype.get('_type_id', -1), _dict_subtype.get('_type', ''))
-                    _dict_subtype.update({'_type':_subtype})
-                    if _subtype in dbuff:
-                        if _dict_subtype['_type'] != _subtype:
-                            _dict_subtype.update({'_type_id':_dict_subtype['_type']})
-                        _dict_subtype['_type'] = _subtype
-                        if '_dim' in _dict_subtype:
-                            size_array = prod(_dict_subtype['_dim'])
-                            ndims = _dict_subtype['_ndims']
-                        else:
-                            size_array = 1
-                            ndims = 1
-                        if debug > 1:
-                            print(f' >>>     {_clr._R}Old size{_clr.CLR_} of type {_clr._bC}{_clr._type}{_clr.CLR_}:', _size_type)
-                        if _subtype == _type:
-                            if '_ndims' in _dict_subtype:
-                                if _dict_subtype.get('_is_deferred', False):
-                                    _size_subtype = 40 + _dict_subtype['_ndims']*24 
-                            else:
-                                if _dict_subtype.get('_is_pointer', False):
-                                    _size_subtype = 8
-                        else:
-                            _was_subtype_padded = _dict_subtype.get('_is_padded', False)
-                            _size_subtype = _findDerivedTypes(self, _subtype, _was_subtype_padded)
-                            if _dict_subtype.get('_is_padded', False) and _size_subtype == 4:
-                                _dict_subtype.update({'_is_padded':False})
-                                _size_type -= 4
-                                types2sizes[_type] -= 4
-                            _dict_subtype.update({'_size_chunk':_size_subtype})
-                        if _dict_subtype.get('_is_deferred', False):
-                            size_array = 0
-                        if _dict_subtype.get('_is_pointer', False) and not '_ndims' in _dict_subtype:
-                            _size_subtype = 8
-                            size_array = 0
-                        if _size_subtype:
-                            _size_type += (_size_subtype-8)*size_array
-                        if debug > 1:
-                            print(f' >>>     {_clr._G}New size{_clr.CLR_} of type {_clr._bC}{_clr._type}{_clr.CLR_}:', _size_type)
-            residue = _size_type%8
-            if _size_type == 4:
-                _padding = False
-            if _padding and residue and 8 > residue:
-                _size_type += 8 - residue
-                if debug > 1:
-                    print(f' >>>     Padded {_clr._bC}{_clr._type}{_clr.CLR_} by {8-residue} bytes to final size {_clr._bM}{_clr._size_type}{_clr.CLR_}')
-            dbuff[_type].update({'_size_chunk':_size_type})
-            return _size_type
+                _subtype = ids2types.get(_dict_subtype.get('_type_id', -1), _dict_subtype.get('_type'))
+                _dict_subtype.update({'_type':_subtype})
+                if _dict_subtype.get('_is_deferred', False):
+                    _size_subtype, _stride = 40+24*_dict_subtype['_ndims'], 8
+                elif _dict_subtype.get('_is_pointer', False) or _dict_subtype.get('_is_proc', False) or _dict_subtype.get('_is_deferred_char', False):
+                    _size_subtype, _stride = 8, 8
+                elif _subtype in dbuff:
+                    _size_subtype = _findDerivedTypes(self, dbuff[_subtype], _padding)
+                    if _size_subtype is None:
+                        break
+                    _stride = dbuff[_subtype]['_align']
+                    _dict_subtype.update({'_size_chunk':_size_subtype})
+                elif _dict_subtype.get('_is_char', False):
+                    _size_subtype, _stride = _dict_subtype['_length'], 1
+                elif isinstance(_subtype, type):
+                    _size_subtype = _dict_subtype.get('_nbytes', sizeof(_subtype))
+                    _stride = _size_subtype//(1+(_subtype in [ c_complex4, c_complex8 ]))
+                else:
+                    break
+                if not _dict_subtype.get('_is_deferred', False):
+                    _size_subtype *= prod(_dict_subtype.get('_dim') or ())
+                _size_type += -_size_type%_stride*_padding
+                _dict_subtype.update({'_offset':_size_type})
+                _size_type += _size_subtype
+                dict_type.update({'_align':max(dict_type['_align'], _stride)})
+            else:
+                dict_type.update({'_size_chunk':_size_type+-_size_type%dict_type['_align']*_padding})
+            return dict_type.get('_size_chunk')
         for k, v in dbuff.items():
             if type(v) is dict:
-                tp = ids2types.get(types2ids.get('_type', v.get('_type_id', -1)), '')
+                tp = ids2types.get(v.get('_type_id', -1), '')
                 if tp:
                     v.update({'_type':tp})
-                    size_new = _findDerivedTypes(self, tp, padding)
-                    v.update({'_size_chunk':size_new})
-                size_derived = 0
-                accumulation = 0
-                was_derived = False
-                if v.get('_is_derived', False) and not k.startswith('__'):
-                    for kk, vv in v.items():
-                        if kk == '_tb_procedures':
-                            continue
-                        if type(vv) is dict:
-                            tp = ids2types.get(types2ids.get('_type', vv.get('_type_id', -1)), '')
-                            if tp:
-                                vv.update({'_type':tp})
-                            if debug > 1:
-                                print(f' >>> {_clr._R}Old offset{_clr.CLR_} of {_clr._C}{k}{_clr.CLR_}%{_clr._Y}{kk}{_clr.CLR_}: {_clr._M}{vv["_offset"]}{_clr.CLR_}', f'(accumulation = {accumulation})')
-                            offset_assumed = vv['_offset'] + accumulation - vv.get('_padded', 0)
-                            if vv['_type'] == '_tb_procedure':
-                                residue = 0
-                            else:
-                                stride = 8
-                                residue = (offset_assumed)%stride
-                            if vv.get('_is_padded') and residue:
-                                if debug > 1:
-                                    print(f' >>> {_clr._bM}Repadded{_clr.CLR_} {_clr._bY}"{kk}"{_clr.CLR_} by 4 because {size_derived}+{vv["_offset"]} has residue {residue}')
-                                    print(f' >>> otherwise offset would be {offset_assumed} (stride = {vv["_stride"]})')
-                                pad = abs(vv.get('_stride', 8) - residue)
-                                vv['_offset'] += accumulation - vv.get('_padded', 0) + pad
-                                accumulation += - vv.get('_padded', 0) + pad
-                                if pad:
-                                    vv.update({'_is_padded':True})
-                                    vv.update({'_padded':pad})
-                                else:
-                                    vv.update({'_is_padded':False})
-                                    vv.pop('padded', 0)
-                            else:
-                                if not vv.get('_forced_pad', False):
-                                    vv['_offset'] += accumulation - vv.get('_padded', 0)
-                                    accumulation -= vv.get('_padded', 0)
-                                    vv.update({'_is_padded':False})
-                                    vv.pop('padded', 0)
-                                else:
-                                    vv['_offset'] += accumulation
-                            if debug > 1:
-                                print(f' >>> {_clr._bG}New offset{_clr.CLR_} of {_clr._bC}{k}{_clr.CLR_}%{_clr._bY}{kk}{_clr.CLR_}: {_clr._bM}{vv["_offset"]}{_clr.CLR_}', f'(accumulation = {accumulation})')
-                            if tp and kk != '_def_init':
-                                vv.update({'_type':tp})
-                                if '_dim' in vv:
-                                    size_array = prod(vv['_dim'])
-                                    ndims = vv['_ndims']
-                                else:
-                                    size_array = 1
-                                    ndims = 1
-                                if tp in dbuff:
-                                    size_new = _findDerivedTypes(self, tp, padding)
-                                    vv.update({'_size_chunk':size_new})
-                                else:
-                                    continue
-                                if k == tp:
-                                    size_new = types2sizes[tp]
-                                size_derived = size_new*size_array
-                                if vv.get('_is_deferred', False):
-                                    ndims = vv['_ndims']
-                                    size_derived = 0
-                                    size_array = 0
-                                if vv.get('_is_pointer', False) and not '_ndims' in vv:
-                                    size_derived = 0
-                                    size_array = 0
-                                accumulation += size_derived
-                                accumulation -= 8*size_array
-                                if debug > 1:
-                                    print(f' >>> {_clr._bG}New size{_clr.CLR_} of {_clr._bY}{k}{_clr.CLR_}.{_clr._bC}{tp}{_clr.CLR_}: {_clr._bM}{size_new}{_clr.CLR_} (size_derived = {size_derived}, accumulation = {accumulation})\n')
-                                was_derived = True
-                            else:
-                                size_derived = 0
-                                was_derived = False
+                    _findDerivedTypes(self, v, padding)
+        for v in derived_types.values():
+            for vv in v.values():
+                if type(vv) is dict and vv.get('_type') in derived_types:
+                    vv.setdefault('_size_chunk', derived_types[vv['_type']].get('_size_chunk'))
+        for head, symbol in commons.items():
+            dict_common = {}
+            while indices2entries.get(head) in dbuff:
+                dict_common.update({indices2entries[head]:dbuff[indices2entries[head]]})
+                head = chains.get(head)
+            _findDerivedTypes(self, dict_common, padding)
+            for v in dict_common.values():
+                if type(v) is dict and '_offset' in v:
+                    v.update({'_block_symbol':symbol, '_block_offset':v.pop('_offset')})
+        symtree = re.search(r"\(([^()]*)\)$", sbuff)
+        public  = { k.lower(): i for k, i in re.findall(r"'(\w+)' 0 (\d+)", symtree.group(1) if symtree else '') }
+        symbols = dict(re.findall(r"[( ](\d+) '(\w+)' '[^']*' '[^']*' \d+ \(\(", sbuff))
+        entries = dict(dbuff)
+        inst    = dict(_instances_derived_types)
+        for k, i in public.items():
+            v = indices2entries.get(int(i))
+            if k != v and type(entries.get(v)) is dict and (entries[v].get('_is_var') or entries[v].get('_is_const')):
+                dbuff.update({k:dict(entries[v], _block_symbol=entries[v].get('_block_symbol', f'__{entries[v]["_module"]}_MOD_{symbols[i]}'))})
+                if v in inst:
+                    _instances_derived_types.update({k:inst[v]})
+                else:
+                    _instances_derived_types.pop(k, None)
+        for k in [ k for k, v in dbuff.items() if type(v) is dict and (v.get('_is_var') or v.get('_is_const')) and k not in public ]:
+            dbuff.pop(k)
         if debug:
             _printSummary(dbuff)
         dbuff.update({'_filename':modpath})
@@ -2143,827 +1997,201 @@ class DL_DL(CDLL):
         return dbuff
     def _parseModuleIntel(self, modpath, padding=True, debug=False):
         basename = utils.fileutils.getBaseName(path.basename(modpath))
-        INTEL_MAGICS = (0x1f010000, 0x1f050000)
-        INTEL_TYPES = {  2: (c_bool  , 4),
-                         7: (c_int   , 4),
-                         8: (c_long  , 8),
-                         9: (c_float , 4),
-                        10: (c_double, 8)
+        INTEL_TYPES = {  0: (c_bool    ,  1),
+                         1: (c_bool    ,  2),
+                         2: (c_bool    ,  4),
+                         3: (c_bool    ,  8),
+                         5: (c_byte    ,  1),
+                         6: (c_short   ,  2),
+                         7: (c_int     ,  4),
+                         8: (c_long    ,  8),
+                         9: (c_float   ,  4),
+                        10: (c_double  ,  8),
+                        12: (c_complex4,  8),
+                        13: (c_complex8, 16)
                       }
-        INTEL_ESZ   = { 4: c_int, 8: c_double }
+        INTEL_CODE_POS = { 13: 64, 18: 72, 23: 76, 15: 80, 20: 89, 25: 92, 45: 89 }
         with open(modpath, 'rb') as fp:
             data = fp.read()
-        src_start = data.find(b'/', 0x80)
-        src_end   = data.index(b'\x00', src_start) if src_start > 0 else 0
-        src_file  = data[src_start:src_end].decode('ascii', errors='replace') if src_start > 0 else ''
-        names_all = {}
-        pos = 0
-        while pos < len(data) - 8:
-            if data[pos:pos+1] == b'#':
-                end = data.index(b'\x00', pos)
-                nm  = data[pos+1:end].decode('ascii', errors='replace').lower()
-                nid = struct.unpack_from('<I', data, end + 1)[0]
-                if nid not in names_all:
-                    names_all[nid] = nm
-                pos = end + 5
-            else:
-                pos += 1
-        type_ids = {nid: nm for nid, nm in names_all.items() if nm.startswith('type_')}
-        recs = {}
-        for _mag in INTEL_MAGICS:
-            magic_bytes = struct.pack('<I', _mag)
-            pos = 0
-            while True:
-                idx = data.find(magic_bytes, pos)
-                if idx < 0:
-                    break
-                mid = struct.unpack_from('<I', data, idx - 4)[0]
-                f   = [struct.unpack_from('<I', data, idx + i)[0] for i in range(0, 24, 4)]
-                if mid not in recs:
-                    recs[mid] = (idx, f)
-                pos = idx + 1
-        def _type_ref(mpos):
-            for soff in range(mpos + 28, min(mpos + 80, len(data))):
-                if data[soff:soff+1] == b'#':
-                    end2 = data.index(b'\x00', soff)
-                    return data[soff+1:end2].decode('ascii', errors='replace').lower()
-            return ''
-        INTEL_MARKER = 459120
-        def _extract_dims(mpos, total_elems):
-            if total_elems <= 1:
-                return None
-            dims = []
-            off = mpos + 52
-            while off < min(mpos + 7 * 16 + 64, len(data) - 4):
-                marker = struct.unpack_from('<I', data, off)[0]
-                if marker == INTEL_MARKER and off + 4 < len(data):
-                    v = struct.unpack_from('<i', data, off + 4)[0]
-                    if v != 0:
-                        dims.append(v)
-                    off += 16
+        refs = {}
+        pos  = struct.unpack_from('<I', data, 4)[0]
+        for _ in range(struct.unpack_from('<I', data, 8)[0]):
+            nbytes, vref, rsize, _ = struct.unpack_from('<4I', data, pos)
+            refs[data[pos+16:pos+nbytes-1].decode('ascii', errors='replace').lower()] = (vref, rsize)
+            pos += nbytes
+        src_start = refs['fn#fn'][0] + 8
+        src_file  = data[src_start:data.index(b'\x00', src_start)].decode('ascii', errors='replace')
+        def _readName(pos):
+            return data[pos+1:data.index(b'\x00', pos)].decode('ascii', errors='replace').lower()
+        def _readConst(pos, code):
+            nchar = struct.unpack_from('<q', data, pos+16)[0]
+            if code == 14:
+                return data[pos+41:pos+40+nchar]
+            ctype, nbytes = INTEL_TYPES[code]
+            if ctype in [ c_complex4, c_complex8 ]:
+                return complex(*struct.unpack_from('<2f' if nbytes == 8 else '<2d', data, pos+24))
+            if ctype in [ c_float, c_double ]:
+                return struct.unpack_from('<f' if nbytes == 4 else '<d', data, pos+24)[0]
+            value = struct.unpack_from('<q', data, pos+24)[0]
+            return bool(value) if ctype is c_bool else value
+        def _readTokens(vref, pos, end):
+            tokens = []
+            while pos < end - 3:
+                op = struct.unpack_from('<H', data, pos)[0]
+                if op == 0x170:
+                    tokens.append(('i', struct.unpack_from('<q', data, pos+4)[0]))
+                    pos += 12
+                elif op == 0x16e:
+                    node = vref + ((pos - vref + 12) & ~7)
+                    tokens.append(('n', node, data[pos+2]))
+                    pos = node + 40 + struct.unpack_from('<q', data, node+16)[0]
+                elif op in [ 0x154, 0x157, 0x158 ] and data[pos+2] == 0x16:
+                    tokens.append((op,))
+                    pos = data.index(b'\x00', pos+3) + 6
+                elif op in [ 0x2, 0x3, 0x126, 0x154, 0x157, 0x168 ]:
+                    tokens.append((op,))
+                    pos += 4
                 else:
                     break
-            if not dims:
-                return (total_elems,)
-            product = 1
-            for d in dims:
-                product *= d
-            if product == total_elems:
-                return tuple(dims)
-            extents = []
-            for i in range(0, len(dims) - 1, 2):
-                lb, ub = dims[i], dims[i+1]
-                extents.append(ub - lb + 1)
-            product = 1
-            for e in extents:
-                product *= e
-            if product == total_elems and extents:
-                return tuple(extents)
-            return (total_elems,)
-        type_sizes_est = {}
-        for tid, tn in type_ids.items():
-            needle = b'#' + tn.upper().encode()
-            idx2 = data.find(needle)
-            if idx2 > 16:
-                best_v = 0
-                for back in [16, 24, 8]:
-                    check = idx2 - back
-                    if check >= 4:
-                        v = struct.unpack_from('<I', data, check)[0]
-                        prev = struct.unpack_from('<I', data, check - 4)[0]
-                        if v >= 8 and v % 4 == 0 and v < len(data) and (prev == 0 or prev in INTEL_MAGICS):
-                            if v > best_v:
-                                best_v = v
-                if best_v:
-                    type_sizes_est[tid] = best_v
+            return tokens
+        def _readDims(entry, tokens, rank, count):
+            lbound, extent, k = [], [], 1
+            while len(extent) < rank and k < len(tokens):
+                if tokens[k][0] == 0x126 and k + 2 < len(tokens):
+                    lbound.append(tokens[k+1][1])
+                    extent.append(tokens[k+2][1] - tokens[k+1][1] + 1)
+                    k += 3
+                elif tokens[k][0] == 'i':
+                    lbound.append(1)
+                    extent.append(tokens[k][1])
+                    k += 1
                 else:
-                    candidates = []
-                    for back in range(4, 36, 4):
-                        check = idx2 - back
-                        if check >= 0:
-                            v = struct.unpack_from('<I', data, check)[0]
-                            if v >= 8 and v % 8 == 0 and v < len(data):
-                                candidates.append(v)
-                    if candidates:
-                        type_sizes_est[tid] = max(candidates)
-        type_members = {tid: {} for tid in type_ids}
-        type_id_list = sorted(type_ids.keys())
-        stack  = []
-        all_ids = sorted(set(recs.keys()) | set(type_ids.keys()))
-        skip_names = {'xx', 'self', 'i', 'f', 'fn',
-                      'procedure_xx', 'procedure_xxx', 'procedure_yy', 'procedure_yyy',
-                      'xx_int', 'xx_float'}
-        for mid in all_ids:
-            if mid in type_ids:
-                stack.append(mid)
+                    k += 1
+            entry['_ndims'] = rank
+            if len(extent) == rank and prod(extent) == count:
+                entry['_dim']    = tuple(extent)
+                entry['_lbound'] = tuple(lbound)
+        def _readEntry(entry, vref, rsize, tc, flags):
+            if tc in [ 12, 22 ]:
+                entry['_type']    = c_char_p
+                entry['_is_char'] = True
+                entry['_length']  = struct.unpack_from('<Q', data, vref+64)[0]
+            elif tc in [ 14, 16, 24, 26 ]:
+                entry['_type']       = _readName({ 14: data.index(b'#', vref+72), 16: data.rfind(b'#', vref, vref+rsize), 24: vref+88, 26: vref+96 }[tc])
+                entry['_size_chunk'] = struct.unpack_from('<Q', data, vref+{ 14: 64, 16: 72, 24: 64, 26: 80 }[tc])[0]
+                if tc in [ 24, 26 ]:
+                    entry['_is_derived'] = True
+            elif tc in [ 43, 46 ]:
+                entry['_type']    = c_char_p
+                entry['_is_char'] = True
+                entry['_length']  = struct.unpack_from('<Q', data, vref+(72 if tc == 43 else 80))[0]
+            elif tc in INTEL_CODE_POS:
+                code = data[vref+INTEL_CODE_POS[tc]]
+                if code == 14:
+                    entry['_type']    = c_char_p
+                    entry['_is_char'] = True
+                    entry['_length']  = struct.unpack_from('<Q', data, vref+72)[0]
+                elif code in INTEL_TYPES:
+                    entry['_type'], entry['_nbytes'] = INTEL_TYPES[code]
+            if entry.get('_is_char') and not entry['_length'] and (data[vref+15] & 0x10 or flags & 0x8):
+                entry['_is_deferred_char'] = True
+            if data[vref+15] & 0x10:
+                entry['_is_pointer'] = True
+            if flags & 0x8:
+                entry['_is_allocatable'] = True
+            if flags & 0x40000:
+                entry['_is_deferred'] = True
+                entry['_ndims']       = data[vref+(93 if tc in [ 25, 26, 46 ] else 81)]
+                entry['_desc_spec']   = _INTEL_DESC_SPEC
+            elif tc in [ 15, 16, 20, 25, 26, 43, 45, 46 ]:
+                start = { 20: 96, 25: 96, 45: 96, 46: 96, 26: data.index(b'\x00', vref+96) + 5 - vref }.get(tc, 88)
+                _readDims(entry, _readTokens(vref, vref+start, vref+rsize), data[vref+{ 20: 88, 25: 93, 26: 93, 45: 88, 46: 93 }.get(tc, 81)], struct.unpack_from('<Q', data, vref+64)[0])
+            elif flags & 0x8:
+                entry['_is_pointer'] = True
+            if tc == 22 and (entry.get('_is_pointer') or entry.get('_is_deferred_char')):
+                entry['_is_deferred'] = True
+            return entry
+        types  = {}
+        scoped = { _readName(data.rfind(b'#', vref, vref+rsize)) for name, (vref, rsize) in refs.items() if 0 < vref < len(data) - 72 and data[vref] in [ 14, 16 ] and data[vref+63] in [ 0x12, 0x13 ] and name.partition('+')[0].replace('_', '').isalnum() }
+        for name, (vref, rsize) in refs.items():
+            tname = name.partition('+')[0]
+            if ('%' not in tname or tname in scoped) and 0 < vref < len(data) - 72 and struct.unpack_from('<I', data, vref)[0] == 11 and data[vref+63] == 0x27:
+                types[tname] = {'_is_derived': True, '_type_id': struct.unpack_from('<I', data, vref+56)[0], '_desc_spec': _INTEL_DESC_SPEC, '_size_chunk': struct.unpack_from('<Q', data, vref+64)[0]}
+        for name, (vref, rsize) in refs.items():
+            tname, _, mname = name.partition('+')[0].rpartition('%')
+            if tname not in types or not mname or '%' in mname or data[vref+63] != 0x1f:
                 continue
-            mname = names_all.get(mid, '')
-            if not mname or mname in skip_names:
-                continue
-            if mid not in recs:
-                continue
-            mpos, f = recs[mid]
-            is_scalar = (f[4] != 0 and f[4] in INTEL_TYPES)
-            offset    = f[1] if is_scalar else f[3]
-            while len(stack) > 1:
-                top = stack[-1]
-                tsz = type_sizes_est.get(top, 0)
-                if tsz and offset >= tsz:
-                    stack.pop()
-                else:
-                    break
-            ptid = stack[-1] if stack else (type_id_list[0] if type_id_list else None)
-            if ptid is None:
-                continue
-            mem = {'_offset': offset}
-            if is_scalar:
-                ti = INTEL_TYPES.get(f[4])
-                if not ti:
-                    continue
-                ct, sz      = ti
-                mem['_type']   = ct
-                mem['_size']   = sz
-                mem['_stride'] = sz
-                mem['_nbytes'] = sz
-            else:
-                dim_or_sz = f[1]
-                esz       = f[5]
-                if esz & 0x10000:
-                    mem['_is_char'] = True
-                    mem['_type']    = c_char_p
-                    mem['_length']  = dim_or_sz if dim_or_sz > 0 else 0
-                    mem['_size']    = max(dim_or_sz, 1)
-                    mem['_stride']  = max(dim_or_sz, 1)
-                    if dim_or_sz == 0:
-                        mem['_is_deferred_char'] = True
-                        mem['_size'] = mem['_stride'] = 8
-                else:
-                    dt = _type_ref(mpos)
-                    if dt and dt in type_ids.values():
-                        mem['_type']       = dt
-                        mem['_is_derived'] = True
-                        mem['_size']       = esz if esz > 0 else dim_or_sz
-                        mem['_stride']     = 8
-                        if dim_or_sz > 1 and dim_or_sz != esz:
-                            dims = _extract_dims(mpos, dim_or_sz)
-                            mem['_ndims'] = len(dims)
-                            mem['_dim']   = dims
-                        if dim_or_sz <= 1 and esz > 0:
-                            if dim_or_sz == 1:
-                                mem['_is_deferred'] = True
-                                mem['_ndims']       = 1
-                    elif esz > 0 and dim_or_sz > 1:
-                        mem['_type']   = INTEL_ESZ.get(esz, c_int)
-                        mem['_size']   = esz
-                        mem['_stride'] = esz
-                        dims = _extract_dims(mpos, dim_or_sz)
-                        mem['_ndims']  = len(dims)
-                        mem['_dim']    = dims
-                    elif dim_or_sz <= 1 and esz > 0:
-                        mem['_type']        = INTEL_ESZ.get(esz, c_int)
-                        mem['_size']        = esz
-                        mem['_stride']      = esz
-                        mem['_is_deferred'] = True
-                        mem['_ndims']       = 1
-                    else:
-                        continue
-            type_members[ptid][mname] = mem
-        dbuff     = self._DL_MOD(self, {'_name': basename})
+            tc    = struct.unpack_from('<I', data, vref)[0]
+            flags = struct.unpack_from('<I', data, vref+8)[0]
+            if tc in [ 35, 37 ]:
+                pos = vref + (88 if tc == 37 else 80)
+                for _ in range(struct.unpack_from('<I', data, vref+76)[0]):
+                    pos = data.index(b'\x00', pos) + 5
+                offset = struct.unpack_from('<Q', data, pos+2)[0]
+                if offset < types[tname]['_size_chunk']:
+                    types[tname][mname] = {'_offset': offset, '_type': c_void_p, '_nbytes': 8, '_is_proc': True}
+            elif tc in [ 49, 52 ]:
+                types[tname][mname] = {'_type': '_tb_procedure'}
+            elif tc in [ 22, 23, 24, 25, 26, 46 ]:
+                member = _readEntry({'_offset': struct.unpack_from('<Q', data, vref+(64 if tc == 23 else 72))[0]}, vref, rsize, tc, flags)
+                if '_type' in member:
+                    types[tname][mname] = member
+        commons = {}
+        for name, (vref, rsize) in refs.items():
+            if '!' in name and '%' not in name and struct.unpack_from('<I', data, vref)[0] == 2 and data[vref+63] == 0x6:
+                pos = vref + 88
+                for _ in range(struct.unpack_from('<I', data, vref+72)[0]):
+                    commons[_readName(pos)] = name.partition('!')[2] + '_'
+                    pos = data.index(b'\x00', pos) + 5
+        dbuff = self._DL_MOD(self, {'_name': basename})
         dbuff['_title'] = f'Intel module from {path.basename(src_file)}'
-        types2ids   = {}
-        types2sizes = {}
-        _inst_dt    = {}
-        for tid in type_id_list:
-            tname = type_ids[tid]
-            mems  = type_members[tid]
-            if not mems:
+        dbuff.update(types)
+        _inst_dt = {}
+        vref, rsize     = refs.get(f'uapp({basename}', (0, 0))
+        access_list     = data[vref+16:vref+rsize].decode('ascii', errors='replace').lower().split('\x00')
+        default_private = bool(vref) and struct.unpack_from('<I', data, vref+4)[0] == 1
+        for name, (vref, rsize) in refs.items():
+            vn, _, origin = name.partition('+')
+            if not vn.replace('_', '').isalnum() or not 0 < vref < len(data) - 72 or (vn in access_list) != default_private:
                 continue
-            entry = {'_is_derived': True, '_type_id': tid, '_desc_spec': _INTEL_DESC_SPEC}
-            entry.update(mems)
-            last_off = max(v.get('_offset', 0) for v in mems.values())
-            last_v   = [v for v in mems.values() if v.get('_offset') == last_off][0]
-            last_sz  = last_v.get('_size', 4)
-            if last_v.get('_ndims') and last_v.get('_dim'):
-                last_sz *= prod(last_v['_dim'])
-            if last_v.get('_is_deferred'):
-                last_sz = 72
-            total = last_off + last_sz
-            total += (8 - total % 8) % 8
-            entry['_size_chunk'] = total
-            types2sizes[tname]   = total
-            types2ids[tname]     = tid
-            dbuff[tname] = entry
-        for k, v in dbuff.items():
-            if isinstance(v, dict) and v.get('_is_derived'):
-                for kk, vv in v.items():
-                    if isinstance(vv, dict) and vv.get('_is_derived'):
-                        dn = vv.get('_type', '')
-                        if isinstance(dn, str) and dn in dbuff:
-                            vv['_size_chunk'] = dbuff[dn].get('_size_chunk', vv.get('_size', 8))
-                            vv['_type_id']    = types2ids.get(dn, 0)
-        _sym_sz   = {}
-        _sym_addr = {}
-        _so_progbits = []
-        _so_nobits   = []
-        _so_path = self._name
-        try:
-            with open(_so_path, 'rb') as _ef:
-                _ehdr = _ef.read(64)
-                _shoff  = struct.unpack_from('<Q', _ehdr, 40)[0]
-                _shsz   = struct.unpack_from('<H', _ehdr, 58)[0]
-                _shnum  = struct.unpack_from('<H', _ehdr, 60)[0]
-                _ef.seek(_shoff)
-                _shdrs = [_ef.read(_shsz) for _ in range(_shnum)]
-                for _sh in _shdrs:
-                    _stype = struct.unpack_from('<I', _sh, 4)[0]
-                    _svaddr = struct.unpack_from('<Q', _sh, 16)[0]
-                    _sfoff  = struct.unpack_from('<Q', _sh, 24)[0]
-                    _sssz   = struct.unpack_from('<Q', _sh, 32)[0]
-                    if _stype == 1 and _svaddr and _sssz:
-                        _so_progbits.append((_svaddr, _sssz, _sfoff))
-                    elif _stype == 8 and _svaddr and _sssz:
-                        _so_nobits.append((_svaddr, _sssz))
-                    if _stype not in (2, 11):
-                        continue
-                    _slink  = struct.unpack_from('<I', _sh, 40)[0]
-                    _strtab_sh = _shdrs[_slink]
-                    _stroff = struct.unpack_from('<Q', _strtab_sh, 24)[0]
-                    _strsz  = struct.unpack_from('<Q', _strtab_sh, 32)[0]
-                    _ef.seek(_stroff)
-                    _strtab = _ef.read(_strsz)
-                    _ef.seek(_sfoff)
-                    _symdata = _ef.read(_sssz)
-                    for _si in range(0, len(_symdata), 24):
-                        _noff = struct.unpack_from('<I', _symdata, _si)[0]
-                        _sva  = struct.unpack_from('<Q', _symdata, _si + 8)[0]
-                        _sz   = struct.unpack_from('<Q', _symdata, _si + 16)[0]
-                        if _sz == 0 or _noff >= len(_strtab):
-                            continue
-                        _ne = _strtab.find(b'\x00', _noff)
-                        _sn = _strtab[_noff:_ne].decode('ascii', errors='replace')
-                        if _sn.startswith(f'{basename}_mp_'):
-                            _sym_sz[_sn]   = _sz
-                            _sym_addr[_sn] = _sva
-                        elif _sn and _sn[0].isalpha() and '.' not in _sn \
-                                and not _sn.startswith('_') and _sz == 8:
-                            _sym_sz.setdefault(_sn, _sz)
-                            _sym_addr.setdefault(_sn, _sva)
-        except Exception:
-            pass
-        def _read_at_vaddr(vaddr, nbytes):
-            for _vs, _sz, _fo in _so_progbits:
-                if _vs <= vaddr < _vs + _sz:
-                    _off = _fo + (vaddr - _vs)
-                    try:
-                        with open(_so_path, 'rb') as _f:
-                            _f.seek(_off)
-                            return _f.read(nbytes)
-                    except Exception:
-                        return b''
-            for _vs, _sz in _so_nobits:
-                if _vs <= vaddr < _vs + _sz:
-                    return b'\x00' * nbytes
-            return b''
-        _ref_idx = {}
-        _ref_rec = {}
-        _rp = len(data) - 1
-        while _rp > len(data) // 2:
-            if data[_rp] == 0 and _rp + 17 <= len(data):
-                _ns = _rp
-                while _ns > 0 and (0x41 <= data[_ns-1] <= 0x5A or \
-                      0x30 <= data[_ns-1] <= 0x39 or data[_ns-1] == 0x5F):
-                    _ns -= 1
-                if _ns < _rp and _rp - _ns >= 2:
-                    _rn = data[_ns:_rp].decode('ascii', errors='replace').lower()
-                    _rv = struct.unpack_from('<4I', data, _rp + 1)
-                    if _rv[3] == 0 and 0 < _rv[1] < len(data):
-                        _ref_idx[_rn] = _rv[1]
-                        _ref_rec[_rn] = _rv[2]
-                    _rp = _ns - 1
-                    continue
-            _rp -= 1
-        _mod_vrefs = sorted(set(_ref_idx.values()))
-        pub_end = data.find(b'\x00', data.index(b'\x00', src_end) + 1)
-        pub_start = pub_end + 1
-        if pub_start + 16 < len(data):
-            pub_header = struct.unpack_from('<4I', data, pub_start)
-            pub_count  = pub_header[2]
-            pub_pos    = pub_start + 16
-            _pub_iter  = 0
-            while _pub_iter < pub_count or pub_pos < len(data):
-                if pub_pos >= len(data):
-                    break
-                end2 = data.find(b'\x00', pub_pos)
-                if end2 < 0 or end2 == pub_pos:
-                    break
-                _raw = data[pub_pos:end2]
-                try:
-                    vn = _raw.decode('ascii').lower()
-                    if not all(c.isalnum() or c == '_' for c in vn):
-                        break
-                except (UnicodeDecodeError, ValueError):
-                    break
-                pub_pos = end2 + 1
-                _pub_iter += 1
-                if not vn:
-                    continue
-                _has_sym = False
-                for _pat in [f'{basename}_mp_{vn}_', f'__{basename}_MOD_{vn}',
-                             f'_QM{basename}E{vn}', vn]:
-                    if _pat in _sym_sz:
-                        _has_sym = True
-                        break
-                    try:
-                        c_byte.in_dll(self, _pat)
-                        _has_sym = True
-                        break
-                    except:
-                        pass
-                e = {'_index': 0, '_is_var': True} if _has_sym else {'_index': 0, '_is_const': True}
-                for tn in types2sizes:
-                    short = tn.replace('type_0', 't0').replace('type_', 't')
-                    if vn.endswith('_' + short) or vn.endswith('_' + tn.split('_')[-1]):
-                        e['_type']       = tn
-                        e['_size_chunk'] = types2sizes[tn]
-                        _inst_dt[vn]     = tn
-                        _elf_sz = _sym_sz.get(f'{basename}_mp_{vn}_', 0) \
-                                  or _sym_sz.get(vn, 0)
-                        if _elf_sz == 8 and types2sizes[tn] != 8:
-                            e['_is_pointer'] = True
-                        break
-                _vref = _ref_idx.get(vn, 0)
-                if '_type' not in e and _vref and 0 < _vref < len(data) - 84:
-                    _b80_cx = struct.unpack_from('<I', data, _vref + 80)[0]
-                    _tc_cx  = struct.unpack_from('<I', data, _vref     )[0]
-                    _fl_cx  = struct.unpack_from('<I', data, _vref +  8)[0]
-                    if _tc_cx == 15 and (_b80_cx & 0xff) == 0x0d \
-                            and not (_fl_cx & 0x8):
-                        e['_type'] = c_complex8
-                if '_type' not in e and _vref and 0 < _vref < len(data) - 68:
-                    _tc = struct.unpack_from('<I', data, _vref)[0]
-                    _fl = struct.unpack_from('<I', data, _vref + 8)[0]
-                    _ssz_check = _sym_sz.get(f'{basename}_mp_{vn}_', 0) \
-                                 or _sym_sz.get(vn, 0)
-                    _is_descr_size = (_ssz_check == 8) or (
-                        _ssz_check >= 48 and (_ssz_check - 48) % 24 == 0
-                        and _ssz_check <= 48 + 24 * 7)
-                    _sva_peek = _sym_addr.get(f'{basename}_mp_{vn}_', 0) \
-                                or _sym_addr.get(vn, 0)
-                    _peek_len = min(_ssz_check, 16) if _ssz_check > 0 else 16
-                    _peek = _read_at_vaddr(_sva_peek, _peek_len) \
-                            if _sva_peek and _peek_len > 0 else b''
-                    _is_ascii_init = (len(_peek) == _peek_len and _peek_len > 0
-                                      and all(0x20 <= b < 0x7f for b in _peek))
-                    if _tc == 43:
-                        if (_fl & 0x40000) and not (_fl & 0x8) \
-                                and _is_ascii_init:
-                            e['_type']    = c_char_p
-                            e['_is_char'] = True
-                        elif _is_descr_size or _ssz_check == 0:
-                            e['_is_pointer'] = True
-                        elif _is_ascii_init and not (_fl & 0x8):
-                            e['_type']    = c_char_p
-                            e['_is_char'] = True
-                    else:
-                        if (_fl & 0x40000) and _is_ascii_init:
-                            e['_type']    = c_char_p
-                            e['_is_char'] = True
-                        elif (_fl & 0x200000) and not (_fl & 0x40000) \
-                                and not (_fl & 0x8) and _is_ascii_init:
-                            e['_type']    = c_char_p
-                            e['_is_char'] = True
-                        elif _tc == 12 and _is_ascii_init and _ssz_check > 0 \
-                                and not (_fl & 0x8):
-                            e['_type']    = c_char_p
-                            e['_is_char'] = True
-                        elif _tc == 13 and _is_ascii_init and _ssz_check > 0:
-                            e['_type']    = c_char_p
-                            e['_is_char'] = True
-                        elif (_fl & 0x40000) and (_is_descr_size or _ssz_check == 0):
-                            if _ssz_check == 8:
-                                _sva8 = _sym_addr.get(f'{basename}_mp_{vn}_', 0) \
-                                        or _sym_addr.get(vn, 0)
-                                _peek8 = _read_at_vaddr(_sva8, 8) if _sva8 else b''
-                                if len(_peek8) == 8 and any(_peek8):
-                                    if _tc == 15:
-                                        e['_type'] = c_double
-                                    elif _tc == 14:
-                                        e['_type'] = c_int
-                                    elif _tc == 13:
-                                        e['_type'] = c_float
-                                    elif _tc == 12:
-                                        e['_type'] = c_bool
-                                else:
-                                    e['_is_pointer'] = True
-                            else:
-                                e['_is_pointer'] = True
-                        elif _tc == 15 and _fl == 0x00200000 and _is_descr_size \
-                                and _ssz_check > 8:
-                            e['_type']       = c_char_p
-                            e['_is_char']    = True
-                            e['_is_pointer'] = True
-                        elif _tc == 15 and (_fl & 0x200000) \
-                                and not (_fl & 0x40000) and not (_fl & 0x8) \
-                                and _ssz_check == 8 and not _is_ascii_init \
-                                and not any(_peek):
-                            e['_is_pointer'] = True
-                        elif _tc == 12:
-                            e['_type'] = c_bool
-                        elif _tc == 13:
-                            e['_type'] = c_float
-                        elif _tc == 14:
-                            e['_type'] = c_int
-                        elif _tc == 15:
-                            e['_type'] = c_double
-                if '_type' not in e and _vref and _vref in _mod_vrefs:
-                    _vi_bs = _mod_vrefs.index(_vref)
-                    if _vi_bs > 0:
-                        _pv_bs = _mod_vrefs[_vi_bs - 1]
-                        if 0 < _pv_bs < len(data) - 84:
-                            _pb80_bs = struct.unpack_from('<I', data, _pv_bs + 80)[0]
-                            _pcode_bs = _pb80_bs & 0xff
-                            _pinfo_bs = INTEL_TYPES.get(_pcode_bs)
-                            if _pinfo_bs and _ssz_check > 0 \
-                                    and _ssz_check % _pinfo_bs[1] == 0:
-                                e['_type'] = _pinfo_bs[0]
-                if _vref and 0 < _vref < len(data) - 68 \
-                        and not e.get('_is_char') and not e.get('_is_pointer'):
-                    _tc2 = struct.unpack_from('<I', data, _vref)[0]
-                    _fl2 = struct.unpack_from('<I', data, _vref + 8)[0]
-                    _b64_2 = struct.unpack_from('<I', data, _vref + 64)[0]
-                    _ssz2 = _sym_sz.get(f'{basename}_mp_{vn}_', 0) \
-                            or _sym_sz.get(vn, 0)
-                    if _tc2 == 15 and (_fl2 & 0x200000) and not (_fl2 & 0x40000) \
-                            and _b64_2 > 20 and _b64_2 == _ssz2:
-                        e['_type']    = c_char_p
-                        e['_is_char'] = True
-                        e.pop('_ndims', None)
-                        e.pop('_dim',   None)
-                if '_type' in e and not isinstance(e['_type'], str) \
-                        and not e.get('_is_pointer') and not e.get('_is_char'):
-                    _esz = sizeof(e['_type'])
-                    _ssz = _sym_sz.get(f'{basename}_mp_{vn}_', 0) \
-                           or _sym_sz.get(vn, 0)
-                    if _ssz and _esz and _ssz != _esz and _ssz == 8:
-                        e['_is_pointer'] = True
-                        del e['_type']
-                if _vref and 0 < _vref < len(data) - 68 \
-                        and not e.get('_is_pointer') and not e.get('_is_const') \
-                        and not e.get('_is_char') and '_type' in e \
-                        and not isinstance(e['_type'], str):
-                    _p16  = struct.unpack_from('<I', data, _vref + 64)[0]
-                    _fl16 = struct.unpack_from('<I', data, _vref +  8)[0]
-                    if _fl16 == 0 and _vref in _mod_vrefs:
-                        _vi16 = _mod_vrefs.index(_vref)
-                        if _vi16 > 0:
-                            _pv16 = _mod_vrefs[_vi16 - 1]
-                            if 0 < _pv16 < len(data) - 68:
-                                _pp16 = struct.unpack_from('<I', data, _pv16 + 64)[0]
-                                if INTEL_TYPES.get(_pp16) is not None:
-                                    _p16 = _pp16
-                    _p16c = INTEL_TYPES.get(_p16)
-                    if _p16c:
-                        _esz = _p16c[1]
-                        _ssz = _sym_sz.get(f'{basename}_mp_{vn}_', 0)
-                        if _ssz == 0 or _ssz == _esz or (_ssz > _esz and _ssz % _esz == 0):
-                            e['_type'] = _p16c[0]
-                if _vref and _vref in _mod_vrefs and '_type' in e \
-                        and not isinstance(e['_type'], str) \
-                        and not e.get('_is_char'):
-                    _vi2 = _mod_vrefs.index(_vref)
-                    if _vi2 > 0:
-                        _pv2 = _mod_vrefs[_vi2 - 1]
-                        if 0 < _pv2 < len(data) - 84:
-                            _pb80 = struct.unpack_from('<I', data, _pv2 + 80)[0]
-                            _pcode = _pb80 & 0xff
-                            _pinfo = INTEL_TYPES.get(_pcode)
-                            if _pinfo:
-                                _ssz_v = _sym_sz.get(f'{basename}_mp_{vn}_', 0)
-                                _esz_v = _pinfo[1]
-                                if _ssz_v == 0 or _ssz_v == _esz_v \
-                                        or (_ssz_v > _esz_v and _ssz_v % _esz_v == 0):
-                                    e['_type'] = _pinfo[0]
-                if _vref and _vref in _mod_vrefs:
-                    _vi = _mod_vrefs.index(_vref)
-                    if _vi > 0:
-                        _pv = _mod_vrefs[_vi - 1]
-                        if 0 < _pv < len(data) - 100:
-                            _pt  = struct.unpack_from('<I', data, _pv + 64)[0]
-                            _b96 = struct.unpack_from('<I', data, _pv + 96)[0]
-                            _own_tc = struct.unpack_from('<I', data, _vref)[0]
-                            if _pt > 0 and _b96 == _pt + 1 and _own_tc == 13:
-                                e['_type']    = c_char_p
-                                e['_is_char'] = True
-                                e['_length']  = _pt
-                            elif e.get('_is_pointer') and _pt > 0:
-                                _rrec = _ref_rec.get(vn, 0)
-                                _ssz_e = _sym_sz.get(f'{basename}_mp_{vn}_', 0)
-                                _tc_disc = struct.unpack_from('<I', data, _vref)[0] \
-                                           if 0 < _vref < len(data) - 4 else 0
-                                _fl_sclp = 0
-                                if _ref_idx.get(vn, 0):
-                                    _fl_sclp = struct.unpack_from(
-                                        '<I', data, _ref_idx[vn] + 8)[0]
-                                _prev_b25_a = 0xff
-                                _vref_e = _ref_idx.get(vn, 0)
-                                if _vref_e and _vref_e in _mod_vrefs:
-                                    _vi_x = _mod_vrefs.index(_vref_e)
-                                    if _vi_x > 0:
-                                        _pv_x = _mod_vrefs[_vi_x - 1]
-                                        if 0 < _pv_x + 25 < len(data):
-                                            _prev_b25_a = data[_pv_x + 25]
-                                if _ssz_e == 8 and _rrec > 72 and _tc_disc == 15 \
-                                        and not (_fl_sclp & 0x8) \
-                                        and _prev_b25_a != 0x00:
-                                    _vref_e = _ref_idx.get(vn, 0)
-                                    _has_m = _vref_e and struct.pack('<I', INTEL_MARKER) in \
-                                             data[_vref_e:_vref_e + _rrec] if _vref_e else False
-                                    if not _has_m:
-                                        e['_type']    = c_char_p
-                                        e['_is_char'] = True
-                                        e['_length']  = _pt
-                                else:
-                                    _ptc = INTEL_TYPES.get(_pt)
-                                    if _ptc:
-                                        e['_type'] = _ptc[0]
-                            else:
-                                _ptc = INTEL_TYPES.get(_pt)
-                                if _ptc:
-                                    if e.get('_is_pointer') or e.get('_is_const'):
-                                        e['_type'] = _ptc[0]
-                dbuff[vn] = e
-        _dim_groups_p = []
-        _DIM_MARKERS = []
-        _dpos = 0
-        while _dpos + 4 <= len(data):
-            _mi = data.find(b'\x70\x01', _dpos)
-            if _mi < 0:
-                break
-            if _mi + 12 <= len(data) and data[_mi + 3] == 0x00:
-                _DIM_MARKERS.append(_mi)
-            _dpos = _mi + 1
-        _cur_g, _cur_start, _prev_mi = [], 0, -1
-        for _mi in _DIM_MARKERS:
-            _prev4 = struct.unpack_from('<I', data, _mi - 4)[0] if _mi >= 4 else 0
-            _val   = struct.unpack_from('<q', data, _mi + 4)[0]
-            _gap   = (_mi - _prev_mi) if _prev_mi >= 0 else -1
-            _continues = (_gap == 12) or (_gap == 16 and _prev4 == 0x40002)
-            if not _cur_g:
-                _cur_g    = [_val]
-                _cur_start = _mi
-            elif _continues:
-                _cur_g.append(_val)
+            tc    = struct.unpack_from('<I', data, vref)[0]
+            flags = struct.unpack_from('<I', data, vref+8)[0]
+            if tc in [ 32, 35, 37 ] and data[vref+40] & 0x40:
+                e = {'_index': 0, '_is_var': True, '_is_proc': True, '_type': c_void_p, '_nbytes': 8}
+            elif tc in [ 12, 13, 14, 15, 16, 18, 20, 43, 45 ] and data[vref+63] in [ 0x12, 0x13 ]:
+                e = _readEntry({'_index': 0, '_is_const' if data[vref+63] == 0x12 else '_is_var': True}, vref, rsize, tc, flags)
             else:
-                _dim_groups_p.append((_cur_start, tuple(_cur_g)))
-                _cur_g    = [_val]
-                _cur_start = _mi
-            _prev_mi = _mi
-        if _cur_g:
-            _dim_groups_p.append((_cur_start, tuple(_cur_g)))
-        _dim_groups = [g for _, g in _dim_groups_p]
-        _sorted_mod = sorted([(v, n) for n, v in _ref_idx.items()])
-        _groups_in_rec = {}
-        for _vv, _nn in _sorted_mod:
-            _rr = _ref_rec.get(_nn, 0)
-            if not _rr:
                 continue
-            _groups_in_rec[_nn] = [(p, g) for p, g in _dim_groups_p if _vv <= p < _vv + _rr]
-        for vn, e in dbuff.items():
-            if not isinstance(e, dict) or not e.get('_is_var'):
-                continue
-            _pat = f'{basename}_mp_{vn}_'
-            _ssz = _sym_sz.get(_pat, 0)
-            if not _ssz:
-                if vn in _sym_sz:
-                    _pat = vn
-                    _ssz = _sym_sz[vn]
-                else:
-                    continue
-            if not e.get('_is_pointer') and not e.get('_is_char') and _ssz == 8 \
-                    and _ref_idx.get(vn, 0):
-                _vref_e = _ref_idx[vn]
-                if _vref_e + 20 <= len(data):
-                    _b16 = struct.unpack_from('<I', data, _vref_e + 16)[0]
-                    if _b16 & 0x80000000:
-                        e['_type']       = c_char_p
-                        e['_is_pointer'] = True
-                        e['_is_char']    = True
-            if e.get('_is_pointer') and not e.get('_is_char') and _ssz == 8:
-                _rrec = _ref_rec.get(vn, 0)
-                _vref_e = _ref_idx.get(vn, 0)
-                _tc_disc = struct.unpack_from('<I', data, _vref_e)[0] \
-                           if _vref_e and 0 < _vref_e < len(data) - 4 else 0
-                _fl_sclp2 = struct.unpack_from('<I', data, _vref_e + 8)[0] \
-                            if _vref_e and _vref_e + 12 <= len(data) else 0
-                _prev_b25 = 0xff
-                if _vref_e and _vref_e in _mod_vrefs:
-                    _vi_pb25 = _mod_vrefs.index(_vref_e)
-                    if _vi_pb25 > 0:
-                        _pv_pb25 = _mod_vrefs[_vi_pb25 - 1]
-                        if 0 < _pv_pb25 + 25 < len(data):
-                            _prev_b25 = data[_pv_pb25 + 25]
-                if _rrec > 72 and _vref_e and _vref_e + _rrec <= len(data) \
-                        and _tc_disc == 15 and not (_fl_sclp2 & 0x8) \
-                        and _prev_b25 != 0x00:
-                    _rec_data = data[_vref_e:_vref_e + _rrec]
-                    if struct.pack('<I', INTEL_MARKER) not in _rec_data:
-                        e['_type']    = c_char_p
-                        e['_is_char'] = True
-            if _ssz >= 48:
-                _sva = _sym_addr.get(_pat, 0)
-                if _sva:
-                    _desc_bytes = _read_at_vaddr(_sva, 16)
-                    if len(_desc_bytes) == 16:
-                        _base, _desc_esz = struct.unpack_from('<qq', _desc_bytes)
-                        _tc_now = struct.unpack_from('<I', data,
-                                  _ref_idx.get(vn, 0))[0] \
-                                  if _ref_idx.get(vn, 0) else 0
-                        if _base == 0 and _desc_esz == 0 and _tc_now == 43 \
-                                and _groups_in_rec.get(vn):
-                            if e.get('_is_pointer'):
-                                e.pop('_is_pointer', None)
-                        elif _base == 0:
-                            _my_vref = _ref_idx.get(vn, 0)
-                            _tc_from_prev = None
-                            if _my_vref and _my_vref in _mod_vrefs:
-                                _vi = _mod_vrefs.index(_my_vref)
-                                if _vi > 0:
-                                    _pv = _mod_vrefs[_vi - 1]
-                                    if 0 < _pv < len(data) - 84:
-                                        _pb80 = struct.unpack_from('<I', data, _pv + 80)[0]
-                                        _tc_from_prev = _pb80 & 0xff
-                            _ptype_from_code = INTEL_TYPES.get(_tc_from_prev) if _tc_from_prev else None
-                            _fl_own = 0
-                            if _ref_idx.get(vn, 0):
-                                _fl_own = struct.unpack_from('<I', data,
-                                          _ref_idx[vn] + 8)[0]
-                            _is_char_flag = ((_fl_own & 0x200000)
-                                             and not (_fl_own & 0x40000))
-                            if (8 < _desc_esz < 65536 or
-                                _desc_esz in (1, 2, 3, 5, 6, 7)) \
-                                    and not e.get('_is_char'):
-                                e['_type']       = c_char_p
-                                e['_is_char']    = True
-                                e['_is_pointer'] = True
-                                e['_length']     = _desc_esz
-                            elif _ptype_from_code and _desc_esz in (4, 8):
-                                e['_type']       = _ptype_from_code[0]
-                                e['_is_pointer'] = True
-                                e.pop('_ndims', None)
-                                e.pop('_dim',   None)
-                            elif _desc_esz in (4, 8) and _is_char_flag \
-                                    and not e.get('_is_char'):
-                                e['_type']       = c_char_p
-                                e['_is_char']    = True
-                                e['_is_pointer'] = True
-                                e['_length']     = _desc_esz
-                            elif _base == 0 and _desc_esz == 0 and _ssz == 48 \
-                                    and _fl_own != 0 and not e.get('_is_char') \
-                                    and not _groups_in_rec.get(vn):
-                                e['_type']       = c_char_p
-                                e['_is_char']    = True
-                                e['_is_pointer'] = True
-                            elif _desc_esz == 4 and _fl_own == 0 \
-                                    and _ref_idx.get(vn, 0) \
-                                    and not e.get('_is_char'):
-                                e['_type']       = c_char_p
-                                e['_is_char']    = True
-                                e['_is_pointer'] = True
-                                e['_length']     = _desc_esz
-            if '_type' not in e and not e.get('_is_pointer') and not e.get('_is_char'):
-                _descr_sizes = {8, 48, 72, 96, 120, 144, 168, 192, 216}
-                if _ssz in _descr_sizes and not _ref_idx.get(vn, 0):
-                    e['_is_pointer'] = True
-                elif _ssz % 8 != 0:
-                    e['_type'] = c_float if _ssz > 4 else c_int
-                elif _ssz == 8:
-                    e['_type'] = c_double
-                else:
-                    e['_type'] = c_int
-            if _ssz == 8 and not _ref_idx.get(vn, 0) and not e.get('_is_pointer') \
-                    and not e.get('_is_char') and not isinstance(e.get('_type'), str):
-                e['_is_pointer'] = True
-            if '_type' in e and not isinstance(e['_type'], str) and '_ndims' not in e \
-                    and not e.get('_is_pointer') and not e.get('_is_char') and _ssz > 0:
-                _my_vref = _ref_idx.get(vn, 0)
-                _prev_n  = None
-                for _idx_m, (_vv, _nn) in enumerate(_sorted_mod):
-                    if _vv == _my_vref and _idx_m > 0:
-                        _prev_n = _sorted_mod[_idx_m - 1][1]
-                        break
-                _cand_groups = [g for _, g in _groups_in_rec.get(_prev_n, [])] \
-                               if _prev_n else _dim_groups
-                _esz = sizeof(e['_type'])
-                _total = _ssz // _esz if _esz > 0 else 0
-                _matched = sorted([g for g in _cand_groups
-                                   if prod(g) == _total and all(d > 1 for d in g)],
-                                  key=len) if _total > 1 else []
-                if not _matched and _total == 1 and _ssz == _esz:
-                    for _g in _cand_groups:
-                        if tuple(_g) == (1,):
-                            _matched = [(1,)]
-                            break
-                if not _matched:
-                    for _try_esz in [16, 8, 4, 2, 1]:
-                        if _try_esz == _esz or _ssz % _try_esz != 0:
-                            continue
-                        _try_total = _ssz // _try_esz
-                        if _try_total <= 1:
-                            continue
-                        _try_m = sorted([g for g in _cand_groups
-                                         if prod(g) == _try_total and all(d > 1 for d in g)],
-                                        key=len)
-                        if _try_m:
-                            e['_type']  = {1 : c_byte,  2: c_short,
-                                           4 : c_int,   8: c_double,
-                                           16: c_complex8 }.get(_try_esz, e['_type'])
-                            _matched    = _try_m
-                            _total      = _try_total
-                            break
-                if _matched:
-                    e['_ndims'] = len(_matched[0])
-                    e['_dim']   = _matched[0]
-                else:
-                    _esz = sizeof(e['_type'])
-                    if _esz > 0 and _ssz > _esz:
-                        _total = _ssz // _esz
-                        if _total > 1:
-                            e['_ndims'] = 1
-                            e['_dim']   = (_total,)
-            if e.get('_is_char') and '_length' not in e and _ssz > 0:
-                _my_vref = _ref_idx.get(vn, 0)
-                _prev_n  = None
-                for _idx_m, (_vv, _nn) in enumerate(_sorted_mod):
-                    if _vv == _my_vref and _idx_m > 0:
-                        _prev_n = _sorted_mod[_idx_m - 1][1]
-                        break
-                _cand_groups = [g for _, g in _groups_in_rec.get(_prev_n, [])] \
-                               if _prev_n else _dim_groups
-                _best = None
-                for _g in sorted(_cand_groups, key=lambda g: (-len(g), g)):
-                    if not _g or any(d <= 0 for d in _g):
-                        continue
-                    _p = prod(_g)
-                    if _p > 0 and _ssz % _p == 0 and _ssz // _p > 1:
-                        _best = _g
-                        break
-                if _best is None:
-                    for _g in sorted(_cand_groups, key=len):
-                        if not _g or any(d <= 0 for d in _g):
-                            continue
-                        if prod(_g) == _ssz:
-                            _best = _g
-                            break
-                if _best is not None:
-                    _clen = _ssz // prod(_best)
-                    e['_length'] = _clen
-                    e['_ndims']  = len(_best)
-                    e['_dim']    = _best
-                elif _sym_addr.get(_pat, 0) and not e.get('_is_pointer'):
-                    _buf = _read_at_vaddr(_sym_addr[_pat], _ssz)
-                    if len(_buf) == _ssz and any(_buf):
-                        for _cl in range(2, _ssz + 1):
-                            if _ssz % _cl != 0:
-                                continue
-                            _chunk0 = _buf[:_cl]
-                            if all(_buf[_off:_off+_cl] == _chunk0
-                                   for _off in range(_cl, _ssz, _cl)):
-                                e['_length'] = _cl
-                                break
-        for vn, e in dbuff.items():
-            if not isinstance(e, dict):
-                continue
-            _t = e.get('_type')
-            if _t not in (c_double, c_long, c_bool):
-                continue
-            _pat = f'{basename}_mp_{vn}_'
-            _sva = _sym_addr.get(_pat, 0)
-            if not _sva:
-                _sva = _sym_addr.get(vn, 0)
-                if not _sva:
-                    continue
-            if _t == c_bool:
-                _ssz_e = _sym_sz.get(_pat, 0) or _sym_sz.get(vn, 0)
-                if _ssz_e == 4:
-                    _buf4 = _read_at_vaddr(_sva, 4)
-                    if len(_buf4) == 4 and any(_buf4):
-                        _fv = struct.unpack('<f', _buf4)[0]
-                        if math.isfinite(_fv) and _fv != 0.0 \
-                                and 1e-30 < abs(_fv) < 1e30:
-                            e['_type'] = c_float
-                            e.pop('_ndims', None)
-                            e.pop('_dim',   None)
-                continue
-            _buf = _read_at_vaddr(_sva, 8)
-            if len(_buf) != 8:
-                continue
-            _dv = struct.unpack('<d', _buf)[0]
-            _iv = struct.unpack('<q', _buf)[0]
-            if _t == c_double and _dv != 0.0 and abs(_dv) < 1e-300:
-                e['_type'] = c_long
-            elif _t == c_long and _iv != 0 and _dv != 0.0 \
-                    and abs(_iv) > (1 << 50) and 1e-10 < abs(_dv) < 1e10:
-                e['_type'] = c_double
+            if origin:
+                e['_module'], _, orig = origin.partition('=')
+                if orig:
+                    e['_block_symbol'] = f'{e["_module"]}_mp_{orig}_'
+                    e['_block_offset'] = 0
+            if tc in [ 18, 20, 45 ]:
+                e['_block_symbol'] = commons.get(vn, '')
+                e['_block_offset'] = struct.unpack_from('<Q', data, vref+(64 if tc == 18 else 80))[0]
+            if data[vref+39] & 0x2:
+                e['_block_symbol'] = _readConst(vref + ((data.rfind(b'\x6e\x01\x0e\x00', vref, vref+rsize) - vref + 12) & ~7), 14).decode('latin-1')
+                e['_block_offset'] = 0
+            if isinstance(e.get('_type'), str):
+                _inst_dt[vn] = e['_type']
+            if e.get('_is_const') and tc in [ 12, 13 ] and '_type' in e:
+                value = _readConst(vref+80, 14 if tc == 12 else data[vref+64])
+                e['_value'] = value.decode('latin-1') if tc == 12 else value
+            elif e.get('_is_const') and tc == 15 and '_type' in e:
+                tokens = _readTokens(vref, vref+136, vref+rsize)
+                if (0x168,) in tokens:
+                    nodes = [ t for t in tokens[:tokens.index((0x168,))] if t[0] == 'n' ]
+                    tail  = tokens[tokens.index((0x168,)):]
+                    _readDims(e, tail[tail.index((0x3,))+1:], data[vref+81], len(nodes))
+                    if '_dim' in e and len(nodes) == struct.unpack_from('<Q', data, vref+64)[0]:
+                        e['_value'] = array([ _readConst(t[1], t[2]) for t in nodes ], dtype=bool if e['_type'] is c_bool else getTypestr(e)).reshape(e['_dim'][::-1])
+            elif e.get('_is_const') and tc == 16:
+                tokens = _readTokens(vref, vref+136, vref+rsize)
+                if (0x168,) in tokens:
+                    tail = tokens[len(tokens)-1-tokens[::-1].index((0x168,)):]
+                    _readDims(e, tail[tail.index((0x3,))+1:], data[vref+81], struct.unpack_from('<Q', data, vref+64)[0])
+            dbuff[vn] = e
         self._instances_derived_types.update({basename: _inst_dt})
         dt = {k: v for k, v in dbuff.items() if isinstance(v, dict) and v.get('_is_derived')}
         self._derived_types.update({basename: dt})
@@ -2972,12 +2200,30 @@ class DL_DL(CDLL):
         return dbuff
     def _parseModuleLLVM(self, modpath, padding=True, debug=False):
         basename = utils.fileutils.getBaseName(path.basename(modpath))
-        LLVM_TYPES = { 'integer(4)' : (c_int,    4),
-                       'integer(8)' : (c_long,   8),
-                       'real(4)'    : (c_float,  4),
-                       'real(8)'    : (c_double, 8),
-                       'logical(4)' : (c_bool,   4),
-                       'logical(8)' : (c_bool,   8) }
+        LLVM_TYPES = { 'integer(1)'     : (c_byte,      1),
+                       'integer(2)'     : (c_short,     2),
+                       'integer(4)'     : (c_int,       4),
+                       'integer(8)'     : (c_long,      8),
+                       'integer(16)'    : (None,       16),
+                       'real(2)'        : (None,        2),
+                       'real(3)'        : (None,        2),
+                       'real(4)'        : (c_float,     4),
+                       'real(8)'        : (c_double,    8),
+                       'real(10)'       : (None,       16),
+                       'real(16)'       : (None,       16),
+                       'logical(1)'     : (c_bool,      1),
+                       'logical(2)'     : (c_bool,      2),
+                       'logical(4)'     : (c_bool,      4),
+                       'logical(8)'     : (c_bool,      8),
+                       'complex(2)'     : (None,        4),
+                       'complex(3)'     : (None,        4),
+                       'complex(4)'     : (c_complex4,  8),
+                       'complex(8)'     : (c_complex8, 16),
+                       'complex(10)'    : (None,       32),
+                       'complex(16)'    : (None,       32),
+                       'type(c_ptr)'    : (c_void_p,    8),
+                       'type(c_funptr)' : (c_void_p,    8),
+                       'procedure'      : (c_void_p,    8) }
         DESC_BASE = 24
         DESC_PER_DIM = 24
         DESC_ADDENDUM = 16
@@ -2991,21 +2237,56 @@ class DL_DL(CDLL):
             return offset + (alignment - r) if r else offset
         def _parse_dims(dim_str):
             dims = []
+            lbs = []
             for d in dim_str.split(','):
                 d = d.strip()
                 if d == ':':
-                    return None
+                    return None, None
                 if ':' in d:
                     parts = d.split(':')
                     try:
                         lb = int(parts[0].split('_')[0])
                         ub = int(parts[1].split('_')[0])
-                        dims.append(ub - lb + 1)
+                        dims.append(max(0, ub - lb + 1))
+                        lbs.append(lb)
                     except ValueError:
-                        return None
+                        return None, None
                 else:
-                    return None
-            return tuple(dims) if dims else None
+                    return None, None
+            return (tuple(dims), tuple(lbs)) if dims else (None, None)
+        def _readLiteral(sbuff, ctype):
+            if sbuff.startswith('reshape('):
+                sbuff = sbuff[8:sbuff.rindex('],shape=')+1]
+            if sbuff.startswith('['):
+                return [ _readLiteral(s, ctype) for s in re.findall(r'(?:\d+_)?"(?:[^"]|"")*"|\((?:[^()]|\([^()]*\))*\)|[^,]+', sbuff[sbuff.index('::')+2:-1]) ]
+            if ctype is c_char_p:
+                return re.fullmatch(r'(?:\d+_)?"((?:[^"]|"")*)"', sbuff).group(1).replace('""', '"').encode().decode('unicode_escape')
+            if ctype is c_bool:
+                return { '.true.': True, '.false.': False }[sbuff.rsplit('_', 1)[0]]
+            if ctype in [ c_complex4, c_complex8 ]:
+                return complex(*[ _readLiteral(s, c_double) for s in re.fullmatch(r'\(((?:\([^()]*\)|[^,()])+),((?:\([^()]*\)|[^,()])+)\)', sbuff).groups() ])
+            if ctype in [ c_float, c_double ]:
+                m_inf = re.fullmatch(r'\((-?[01])\._\d+/0\.\)', sbuff)
+                return float({ '0': 'nan', '1': 'inf', '-1': '-inf' }[m_inf.group(1)] if m_inf else re.fullmatch(r'\(?([-+]?\d+\.\d*(?:e[-+]?\d+)?)_\d+\)?', sbuff).group(1))
+            return int(re.fullmatch(r'\(?([-+]?\d+)_\d+\)?', sbuff).group(1))
+        def _findUsedModule(mod):
+            for d in [ path.dirname(modpath) ] + getattr(self, '_moddir', []):
+                if mod not in vars(self.modules) and path.isfile(path.join(d, mod+'.mod')):
+                    try:
+                        self.parseModule(path.join(d, mod+'.mod'))
+                    except RuntimeError:
+                        pass
+            return vars(self.modules).get(mod, {})
+        def _findTypeEntry(tname):
+            if isinstance(dbuff.get(tname), dict) and dbuff[tname].get('_is_derived'):
+                return dbuff[tname]
+            if (tname in uses or submodule) and tname not in resolved:
+                mod, remote = uses[tname] if tname in uses else (submodule[0], tname)
+                _findUsedModule(mod)
+                resolved[tname] = self._derived_types.get(mod, {}).get(remote)
+                if resolved[tname]:
+                    types_ext.update({ k: v for k, v in self._derived_types[mod].items() if k not in types_ext })
+            return resolved.get(tname)
         with open(modpath, 'r', encoding='utf-8-sig') as fp:
             lines = fp.readlines()
         dbuff = self._DL_MOD(self, {'_name': basename})
@@ -3014,26 +2295,34 @@ class DL_DL(CDLL):
         ids2types   = {}
         types2sizes = {}
         type_defs   = {}
+        parents     = {}
+        types_ext   = {}
+        resolved    = {}
+        uses        = {}
+        private     = set()
+        commons     = []
+        submodule   = None
+        depth       = 0
         _inst_dt    = {}
         in_type     = None
         type_members = []
         re_decl = re.compile(
-            r'^(?:type\((\w+)\)|(\w+\(\d+\)))'
+            r'^(?:(?:type|class)\((\w+|\*)\)|(\w+\(\d+\)|procedure\((?:[^()]|\([^()]*\))*\)))'
             r'((?:,\w+(?:\([^)]*\))?)*)'
             r'::'
             r'(\w+)'
             r'(?:\(([^)]*)\))?'
             r'(?:=>NULL\(\))?'
-            r'(?:=.*)?$'
+            r'(?:=(.*))?$'
         )
         re_char = re.compile(
-            r'^character\((\d+)_\d+,\d+\)'
+            r'^character\((\d+|\*)(?:_\d+)?,(\d+)\)'
             r'((?:,\w+(?:\([^)]*\))?)*)'
             r'::'
             r'(\w+)'
             r'(?:\(([^)]*)\))?'
             r'(?:=>NULL\(\))?'
-            r'(?:=.*)?$'
+            r'(?:=(.*))?$'
         )
         re_char_deferred = re.compile(
             r'^character\(:,\d+\)'
@@ -3044,19 +2333,47 @@ class DL_DL(CDLL):
         module_vars = []
         for line in lines[1:]:
             line = line.strip()
+            if line.startswith('interface') or line.startswith('abstract interface'):
+                depth += 1
+            elif line == 'end interface':
+                depth -= 1
+                continue
+            if depth:
+                continue
+            if line.startswith('private::'):
+                private.update(line[9:].split(','))
+            elif ',private' in line.partition('::')[0] and not in_type:
+                private.add(re.match(r'\w*', line.partition('::')[2]).group(0))
+            m_use = re.match(r'use (\w+),only:(\w+)(?:=>(\w+))?$', line)
+            if m_use:
+                uses[m_use.group(2)] = (m_use.group(1), m_use.group(3) or m_use.group(2))
+                continue
+            m_com = re.match(r'common/(\w*)/(.*)$', line)
+            if m_com:
+                commons.append((f'{m_com.group(1)}_' if m_com.group(1) else '__BLNK__', m_com.group(2).split(',')))
+                continue
+            m_sub = re.match(r'submodule\((\w+)(?::\w+)?\) (\w+)$', line)
+            if m_sub:
+                submodule = (m_sub.group(1), f'_QM{m_sub.group(1)}S{m_sub.group(2)}')
+                continue
             if not line or line.startswith('!') or line.startswith('intrinsic') or line.startswith('private'):
                 continue
-            if line.startswith('contains') and in_type:
+            if line.startswith('contains'):
+                if in_type:
+                    continue
+                break
+            if line.startswith('generic') or line.startswith('final') or line == 'sequence' or line.startswith('procedure') and 'pointer' not in line.split('::')[0].split(','):
                 continue
-            if line.startswith('procedure') or line.startswith('generic'):
-                continue
-            if line.startswith('type,') or line.startswith('type ::'):
+            if line.startswith('type,') or line.startswith('type ::') or line.startswith('type::'):
                 tname = line.split('::')[-1].strip().lower()
                 in_type = tname
                 type_members = []
+                m_ext = re.search(r',extends\((\w+)\)', line)
+                if m_ext:
+                    parents[tname] = m_ext.group(1).lower()
                 continue
             if line == 'end type':
-                if in_type and type_members:
+                if in_type:
                     type_defs[in_type] = type_members
                 in_type = None
                 type_members = []
@@ -3073,6 +2390,7 @@ class DL_DL(CDLL):
                         'ctype'           : c_char_p,
                         'size'            : 0,
                         'kind'            : 1,
+                        'align'           : 1,
                         'is_char'         : True,
                         'is_deferred_char': True,
                         'char_len'        : 0,
@@ -3082,6 +2400,7 @@ class DL_DL(CDLL):
                         'is_alloc'        : is_alloc,
                         'is_deferred'     : is_ptr or is_alloc,
                         'is_derived'      : False,
+                        'is_proc'         : False,
                         'derived'         : '',
                         'is_target'       : False
                       }
@@ -3097,33 +2416,39 @@ class DL_DL(CDLL):
                 continue
             m_char = re_char.match(line)
             if m_char:
-                char_len = int(m_char.group(1))
-                attrs_str = m_char.group(2)
-                name = m_char.group(3).lower()
-                dim_str = m_char.group(4)
+                char_len = int(m_char.group(1)) if m_char.group(1) != '*' else None
+                attrs_str = m_char.group(3)
+                name = m_char.group(4).lower()
+                dim_str = m_char.group(5)
                 is_ptr = ',pointer' in attrs_str
                 is_alloc = ',allocatable' in attrs_str
                 is_target = ',target' in attrs_str
                 is_param = ',parameter' in attrs_str
-                dim = _parse_dims(dim_str) if dim_str else None
+                bind_c = re.search(r',bind\(c(?:,name="(\w+)")?\)', attrs_str)
+                dim, lbound = _parse_dims(dim_str) if dim_str else (None, None)
                 ndims = len(dim) if dim else (dim_str.count(':') if dim_str and ':' in dim_str else 0)
                 is_deferred = is_alloc or is_ptr if ndims else False
                 mem = { 'name'            : name,
-                        'ctype'           : c_char_p,
-                        'size'            : char_len,
+                        'ctype'           : c_char_p if m_char.group(2) == '1' else None,
+                        'size'            : (char_len or 0)*int(m_char.group(2)),
                         'kind'            : 1,
+                        'align'           : int(m_char.group(2)),
                         'is_char'         : True,
                         'is_deferred_char': False,
                         'char_len'        : char_len,
                         'ndims'           : ndims,
                         'dim'             : dim,
+                        'lbound'          : lbound,
                         'is_pointer'      : is_ptr,
                         'is_alloc'        : is_alloc,
                         'is_deferred'     : is_deferred,
                         'is_derived'      : False,
+                        'is_proc'         : False,
                         'derived'         : '',
+                        'bind_c'          : (bind_c.group(1) or name) if bind_c else '',
                         'is_target'       : is_target,
-                        'is_const'        : is_param
+                        'is_const'        : is_param,
+                        'value'           : m_char.group(6)
                        }
                 if in_type:
                     type_members.append(mem)
@@ -3133,7 +2458,9 @@ class DL_DL(CDLL):
             m = re_decl.match(line)
             if m:
                 derived_name = (m.group(1) or '').lower()
-                prim_type = (m.group(2) or '').lower()
+                prim_type = (m.group(2) or f'type({derived_name})').lower()
+                if prim_type.startswith('procedure'):
+                    prim_type = 'procedure'
                 attrs_str = m.group(3) or ''
                 name = m.group(4).lower()
                 dim_str = m.group(5)
@@ -3142,34 +2469,42 @@ class DL_DL(CDLL):
                 is_target = ',target' in attrs_str
                 is_param = ',parameter' in attrs_str
                 is_save = ',save' in attrs_str
-                dim = _parse_dims(dim_str) if dim_str else None
+                bind_c = re.search(r',bind\(c(?:,name="(\w+)")?\)', attrs_str)
+                dim, lbound = _parse_dims(dim_str) if dim_str else (None, None)
                 ndims = len(dim) if dim else (dim_str.count(':') if dim_str and ':' in dim_str else 0)
                 is_deferred = (is_alloc or is_ptr) if ndims else False
-                if derived_name:
-                    ctype = derived_name
-                    sz = types2sizes.get(derived_name, 8)
-                    is_derived = True
-                elif prim_type in LLVM_TYPES:
+                if prim_type in LLVM_TYPES:
                     ctype, sz = LLVM_TYPES[prim_type]
                     is_derived = False
                     derived_name = ''
+                elif derived_name:
+                    ctype = derived_name if derived_name != '*' else None
+                    sz = types2sizes.get(derived_name, 8)
+                    is_derived = True
                 else:
+                    if in_type:
+                        type_members.append(None)
                     continue
                 mem = { 'name'       : name,
                         'ctype'      : ctype,
                         'size'       : sz,
                         'kind'       : sz,
+                        'align'      : sz // 2 if prim_type.startswith('complex') else sz,
                         'is_char'    : False,
                         'char_len'   : 0,
                         'ndims'      : ndims,
                         'dim'        : dim,
+                        'lbound'     : lbound,
                         'is_pointer' : is_ptr,
                         'is_alloc'   : is_alloc,
                         'is_deferred': is_deferred or (is_ptr and not dim and is_derived),
                         'is_derived' : is_derived,
+                        'is_proc'    : prim_type == 'procedure',
                         'derived'    : derived_name,
+                        'bind_c'     : (bind_c.group(1) or name) if bind_c else '',
                         'is_target'  : is_target,
-                        'is_const'   : is_param
+                        'is_const'   : is_param,
+                        'value'      : m.group(6)
                       }
                 if is_ptr and not ndims and not is_derived:
                     mem['is_deferred'] = False
@@ -3178,38 +2513,46 @@ class DL_DL(CDLL):
                 else:
                     module_vars.append(mem)
                 continue
+            if in_type:
+                type_members.append(None)
         for tname, members in type_defs.items():
+            if None in members:
+                continue
             offset = 0
+            maxalign = 1
             entry = { '_is_derived': True,
                       '_type_id'   : id(tname),
                       '_desc_spec' : _LLVM_DESC_SPEC
                     }
+            if tname in parents:
+                pe = _findTypeEntry(parents[tname])
+                if pe is None:
+                    continue
+                entry.update({ k: v for k, v in pe.items() if isinstance(v, dict) })
+                entry[parents[tname]] = { '_offset'    : 0,
+                                          '_type'      : parents[tname],
+                                          '_is_derived': True,
+                                          '_size_chunk': pe['_size_chunk'] }
+                offset = pe['_size_chunk']
+                maxalign = pe['_align']
             for mem in members:
                 name = mem['name']
-                if mem['is_deferred'] or (mem['is_pointer'] and not mem['ndims']):
-                    _der = mem.get('is_derived', False)
-                    if mem['is_pointer'] and not mem['ndims']:
-                        msz = _desc_size(0, is_derived=_der)
-                    else:
-                        msz = _desc_size(mem['ndims'], is_derived=_der)
-                    align = 8
-                elif mem['is_char'] and not mem['is_deferred_char']:
-                    msz = mem['char_len']
-                    if mem['ndims'] and mem['dim']:
-                        msz *= prod(mem['dim'])
-                    align = 1
+                te = _findTypeEntry(mem['derived']) if mem['is_derived'] and mem['ctype'] else None
+                if mem['is_proc']:
+                    msz, align = 8, 8
+                elif mem['is_deferred'] or mem['is_pointer'] or mem['is_alloc']:
+                    msz, align = _desc_size(mem['ndims'], is_derived=mem['is_derived']), 8
+                elif mem['ndims'] and not mem['dim'] or mem['is_derived'] and te is None:
+                    break
                 elif mem['is_derived']:
-                    chunk = types2sizes.get(mem['derived'], 8)
-                    msz = chunk
-                    if mem['ndims'] and mem['dim']:
-                        msz *= prod(mem['dim'])
-                    align = min(8, chunk) if chunk else 8
+                    msz, align = te['_size_chunk']*prod(mem['dim'] or ()), te['_align']
                 else:
-                    msz = mem['size']
-                    if mem['ndims'] and mem['dim']:
-                        msz *= prod(mem['dim'])
-                    align = min(8, mem['size'])
+                    msz, align = mem['size']*prod(mem['dim'] or ()), mem['align']
                 offset = _align(offset, align)
+                maxalign = max(maxalign, align)
+                if mem['ctype'] is None or mem['is_derived'] and te is None and mem['derived'] not in type_defs:
+                    offset += msz
+                    continue
                 d = {'_offset': offset}
                 if mem['is_char']:
                     d['_is_char'] = True
@@ -3227,7 +2570,7 @@ class DL_DL(CDLL):
                     d['_type_id'] = types2ids.get(mem['derived'], 0)
                     d['_size'] = mem['size']
                     d['_stride'] = 8
-                    d['_size_chunk'] = types2sizes.get(mem['derived'], mem['size'])
+                    d['_size_chunk'] = te['_size_chunk'] if te else mem['size']
                 else:
                     d['_type'] = mem['ctype']
                     d['_size'] = mem['size']
@@ -3237,50 +2580,107 @@ class DL_DL(CDLL):
                     d['_ndims'] = mem['ndims']
                     if mem['dim']:
                         d['_dim'] = mem['dim']
+                        d['_lbound'] = mem['lbound']
                     if mem['is_deferred']:
                         d['_is_deferred'] = True
-                if mem['is_pointer']:
+                if (mem['is_pointer'] or mem['is_alloc'] and not mem['ndims']) and not mem['is_proc']:
                     d['_is_pointer'] = True
-                if mem.get('is_deferred') and not mem.get('is_pointer'):
+                if mem.get('is_deferred') and not mem.get('is_pointer') or mem['is_char'] and (mem['is_pointer'] or mem['is_alloc']):
                     d['_is_deferred'] = True
+                if mem['is_proc']:
+                    d['_is_proc'] = True
                 entry[name] = d
                 offset += msz
-            total = _align(offset, 8)
-            entry['_size_chunk'] = total
-            types2sizes[tname] = total
-            types2ids[tname] = id(tname)
-            ids2types[id(tname)] = tname
-            dbuff[tname] = entry
+            else:
+                total = _align(offset, maxalign)
+                entry['_size_chunk'] = total
+                entry['_align'] = maxalign
+                types2sizes[tname] = total
+                types2ids[tname] = id(tname)
+                ids2types[id(tname)] = tname
+                dbuff[tname] = entry
         for mem in module_vars:
             name = mem['name']
+            if name in private:
+                continue
             e = {'_index': 0}
             if mem.get('is_const'):
                 e['_is_const'] = True
             else:
                 e['_is_var'] = True
-            if mem['is_derived']:
-                e['_type'] = mem['derived']
-                _inst_dt[name] = mem['derived']
-                e['_size_chunk'] = types2sizes.get(mem['derived'], 0)
+            if mem['ctype'] is None:
+                pass
+            elif mem['is_derived']:
+                te = _findTypeEntry(mem['derived'])
+                e['_type'] = uses[mem['derived']][1] if resolved.get(mem['derived']) else mem['derived']
+                _inst_dt[name] = e['_type']
+                e['_size_chunk'] = te['_size_chunk'] if te else 0
+                if resolved.get(mem['derived']):
+                    e['_type_module'] = uses[mem['derived']][0]
             elif mem['is_char']:
-                e['_type'] = c_char_p
-                e['_is_char'] = True
-                e['_length'] = mem['char_len']
+                if mem['char_len'] is not None:
+                    e['_type'] = c_char_p
+                    e['_is_char'] = True
+                    e['_length'] = mem['char_len']
             else:
                 e['_type'] = mem['ctype']
-            if mem['is_pointer'] or mem.get('is_alloc'):
+                e['_nbytes'] = mem['size']
+            if mem['is_pointer'] or mem.get('is_alloc') and not mem['ndims']:
                 e['_is_pointer'] = True
-                if mem.get('is_alloc'):
-                    e['_is_allocatable'] = True
+            if mem.get('is_alloc'):
+                e['_is_allocatable'] = True
             if mem['is_target']:
                 e['_is_target'] = True
+            if mem.get('is_deferred_char'):
+                e['_is_deferred_char'] = True
+            if mem['is_proc']:
+                e['_is_proc'] = True
+            if mem.get('bind_c'):
+                e['_block_symbol'] = mem['bind_c']
+            elif submodule:
+                e['_block_symbol'] = f'{submodule[1]}E{"C" if mem.get("is_const") else ""}{name}'
             if mem['ndims']:
                 e['_ndims'] = mem['ndims']
                 if mem['dim']:
                     e['_dim'] = mem['dim']
+                    e['_lbound'] = mem['lbound']
                 if mem['is_deferred']:
                     e['_is_deferred'] = True
+                    e['_desc_spec'] = _LLVM_DESC_SPEC
+            if mem.get('is_const'):
+                try:
+                    value = _readLiteral(mem['value'], c_char_p if mem['is_char'] else mem['ctype'])
+                    if mem['is_char'] and mem['ctype'] and mem['char_len'] is None and not mem['ndims']:
+                        e.update({ '_type': c_char_p, '_is_char': True, '_length': len(value) })
+                    if mem['ndims']:
+                        e['_value'] = array([ v.encode('latin-1') for v in value ] if mem['is_char'] else value, dtype=bool if mem['ctype'] is c_bool else getTypestr(e)).reshape(mem['dim'][::-1])
+                    else:
+                        e['_value'] = value.encode('latin-1').decode() if mem['is_char'] else value
+                except (AttributeError, KeyError, TypeError, ValueError):
+                    pass
             dbuff[name] = e
+        for blk, names in commons:
+            offset = 0
+            for name in names:
+                mem = next((m for m in module_vars if m['name'] == name), None)
+                te = _findTypeEntry(mem['derived']) if mem and mem['is_derived'] else None
+                if mem is None or mem['is_derived'] and te is None:
+                    break
+                msz, align = (te['_size_chunk'], te['_align']) if te else (mem['size'], mem['align'])
+                offset = _align(offset, align)
+                dbuff.get(name, {}).update({ '_block_symbol': blk, '_block_offset': offset })
+                offset += msz*prod(mem['dim'] or ())
+        for local, (mod, remote) in uses.items():
+            if local in private or local in dbuff:
+                continue
+            ve = _findUsedModule(mod).get(remote)
+            if isinstance(ve, dict) and (ve.get('_is_var') or ve.get('_is_const')):
+                dbuff[local] = dict(ve, _module=ve.get('_module', mod), _block_symbol=ve.get('_block_symbol') or f'_QM{mod}E{"C" if ve.get("_is_const") else ""}{remote}')
+                if remote in self._instances_derived_types.get(mod, {}):
+                    _inst_dt[local] = self._instances_derived_types[mod][remote]
+                    dbuff[local]['_type_module'] = ve.get('_type_module', mod)
+            else:
+                _findTypeEntry(local)
         for k, v in dbuff.items():
             if isinstance(v, dict) and v.get('_is_derived'):
                 for kk, vv in v.items():
@@ -3290,23 +2690,29 @@ class DL_DL(CDLL):
                             vv['_size_chunk'] = dbuff[dn].get('_size_chunk', vv.get('_size', 8))
         self._instances_derived_types.update({basename: _inst_dt})
         dt = {k: v for k, v in dbuff.items() if isinstance(v, dict) and v.get('_is_derived')}
+        dt.update({ k: v for k, v in resolved.items() if v and k not in dt })
+        dt.update({ k: v for k, v in types_ext.items() if k not in dt })
         self._derived_types.update({basename: dt})
         dbuff.update({'_filename': modpath})
         object.__setattr__(self.modules, dbuff['_name'], dbuff)
         return dbuff
     def _parseModuleNV(self, modpath, padding=True, debug=False):
         basename = utils.fileutils.getBaseName(path.basename(modpath))
-        NV_DTYPES          = {6: c_int, 7: c_long, 9: c_float, 10: c_double, 18: c_bool, 19: c_bool}
-        NV_DTYPE_SIZES     = {6: 4, 7: 8, 9: 4, 10: 8, 18: 4, 19: 8}
+        NV_DTYPES          = {4: c_byte, 5: c_short, 6: c_int, 7: c_long, 9: c_float, 10: c_double, 13: c_complex4, 14: c_complex8, 16: c_bool, 17: c_bool, 18: c_bool, 19: c_bool, 22: c_char_p}
+        NV_DTYPE_SIZES     = {4: 1, 5: 2, 6: 4, 7: 8, 9: 4, 10: 8, 13: 8, 14: 16, 16: 1, 17: 2, 18: 4, 19: 8, 22: 1}
         NV_DEFERRED_FLAG   = 0x10000000
         NV_POINTER_FLAG    = 0x00001000
         NV_COMPILER_FLAG   = 0x40000000
         NV_ALLOC_FLAG      = 0x00200000
+        NV_EQUIV_FLAG      = 0x00010000
         NV_DTYPES[52]      = c_char_p
         NV_DTYPE_SIZES[52] = 8
         NV_ATTR_POINTER    = 0x14
         NV_ATTR_ALLOC      = 0x40
         NV_ATTR_TARGET     = 0x08
+        NV_ATTR_BINDC      = 0x10000
+        NV_CONSTS          = {610: 0, 612: 1, 613: 0.0, 614: 1.0, 615: 2.0, 616: 0.5, 617: 0.0, 618: 1.0, 619: 2.0, 620: 0.5, 623: -0.0}
+        NV_ASTS            = {2: 0, 3: 1, 10: 0, 11: 1}
         def _is_internal(name):
             return ('$' in name or name.startswith('._') or name.startswith('z_b_')
                     or name.startswith('z_c_') or name.startswith(f'_{basename}$')
@@ -3317,7 +2723,7 @@ class DL_DL(CDLL):
         header  = raw_lines[0].strip()
         version = header.split()[0]
         src_file = raw_lines[1].strip().split()[1] if len(raw_lines) > 1 else ''
-        d_recs, s_recs, a_recs = {}, {}, {}
+        d_recs, s_recs, a_recs, r_recs = {}, {}, {}, {}
         i = 0
         while i < len(raw_lines):
             ln = raw_lines[i].strip()
@@ -3398,7 +2804,12 @@ class DL_DL(CDLL):
                            'cls': a_cls}
                     if a_cls == 2 and len(parts) > 7:
                         rec['s_ref'] = int(parts[7])
+                    if a_cls == 15 and len(parts) > 9:
+                        rec['elem'], rec['next'] = int(parts[8]), int(parts[9])
                     a_recs[a_id] = rec
+            elif ln.startswith('R '):
+                parts = ln.split()
+                r_recs[int(parts[1])] = parts
             i += 1
         def _a_val(a_id):
             if a_id == 0:
@@ -3434,8 +2845,9 @@ class DL_DL(CDLL):
                          'ndims'      : 0,
                          'dim'        : None,
                          'is_deferred': False,
-                         'is_char'    : dtype_ref in (52, 127),
-                         'char_len'   : 0 if dtype_ref == 52 else (1 if dtype_ref == 127 else 0)
+                         'is_char'    : dtype_ref in [ 52, 22 ],
+                         'char_len'   : 0 if dtype_ref == 52 else (1 if dtype_ref == 22 else 0),
+                         'align'      : NV_DTYPE_SIZES[dtype_ref] // (2 if dtype_ref in [ 13, 14 ] else 1)
                        }
             d = d_recs.get(dtype_ref)
             if not d:
@@ -3454,7 +2866,8 @@ class DL_DL(CDLL):
                 return None
             if d['cls'] == 26:
                 ts = s_recs.get(d['type_sym'])
-                tn = ts['name'].lower() if ts else f'dtype_{dtype_ref}'
+                tr = r_recs.get(d['type_sym'], [''] * 6)
+                tn = ts['name'].lower() if ts else (tr[5].lower() or f'dtype_{dtype_ref}')
                 return { 'ctype'      : tn,
                          'size'       : d['size'],
                          'is_derived' : True,
@@ -3463,7 +2876,9 @@ class DL_DL(CDLL):
                          'dim'        : None,
                          'is_deferred': False,
                          'is_char'    : False,
-                         'char_len'   : 0
+                         'char_len'   : 0,
+                         'align'      : int(d['parts'][6]) + 1,
+                         'module'     : tr[4].lower() or basename
                        }
             if d['cls'] == 23:
                 ei = _resolve(d['elem'], _depth+1)
@@ -3485,26 +2900,32 @@ class DL_DL(CDLL):
                 ndims = d['ndims']
                 is_def = d.get('deferred', False)
                 dim = None
+                lbound = None
                 if not is_def and d['cont']:
-                    dims = []
+                    dims, lbs = [], []
                     for cl in d['cont']:
                         if len(cl) >= 2:
                             lb = _a_val(cl[0])
                             ub = _a_val(cl[1])
                             if lb is not None and ub is not None:
                                 dims.append(ub - lb + 1)
+                                lbs.append(lb)
                             else:
                                 dims = None
                                 break
                     if dims and len(dims) == ndims:
                         dim = tuple(dims)
+                        lbound = tuple(lbs)
                 r = dict(ei)
                 r['ndims'] = ndims
                 r['dim'] = dim
+                r['lbound'] = lbound
                 r['is_deferred'] = is_def
                 return r
             if d['cls'] == 22:
                 return _resolve(d['target'], _depth+1)
+            if d['cls'] == 29:
+                return dict(_resolve(7), ctype=c_void_p, is_proc=True)
             if d['cls'] == 20:
                 clen = _resolve_char_len(dtype_ref)
                 if clen:
@@ -3520,6 +2941,36 @@ class DL_DL(CDLL):
                            }
                 return _resolve(d['target'], _depth+1)
             return None
+        def _readConstant(sid):
+            if sid in NV_CONSTS:
+                return NV_CONSTS[sid]
+            c = s_recs.get(sid)
+            di = _resolve(c['dtype']) if c and c['cls'] == 3 else None
+            if not di:
+                return None
+            w = struct.pack('<II', int(c['parts'][27]) & 0xffffffff, int(c['parts'][26]) & 0xffffffff)
+            if di['is_char']:
+                return bytes(int(x, 16) for x in c['parts'][48:48+int(c['parts'][47])]).decode('latin-1')
+            if di['ctype'] == c_complex8:
+                return complex(_readConstant(int(c['parts'][26])), _readConstant(int(c['parts'][27])))
+            if di['ctype'] == c_complex4:
+                return complex(*struct.unpack('<ff', w[4:] + w[:4]))
+            if di['ctype'] == c_bool:
+                return bool(int(c['parts'][27]))
+            if di['ctype'] in [ c_float, c_double ]:
+                return struct.unpack({ 4: '<f', 8: '<d' }[di['size']], w[:di['size']])[0]
+            return struct.unpack('<q', w)[0]
+        def _readAstConstant(a_id):
+            a = a_recs.get(a_id)
+            return _readConstant(a['s_ref']) if a and a['cls'] == 2 else NV_ASTS.get(a_id)
+        def _readAstList(a_id):
+            vals = []
+            while a_id:
+                a = a_recs.get(a_id, {})
+                v = a_recs.get(a.get('elem'), {})
+                vals += _readAstList(a['elem']) if v.get('cls') == 15 else [ _readAstConstant(a.get('elem')) ]
+                a_id = a.get('next', 0)
+            return vals
         dbuff = self._DL_MOD(self, {'_name': basename})
         dbuff['_title'] = f'NVFORTRAN module {version} created from {src_file}'
         mod_sym = None
@@ -3593,14 +3044,17 @@ class DL_DL(CDLL):
                     mem['_size']   = di['size']
                     mem['_stride'] = di['size']
                     mem['_nbytes'] = di['size']
+                if di.get('is_proc'):
+                    mem['_is_proc'] = True
                 if di['ndims'] or is_def:
                     nd = di['ndims'] or (1 if is_def else 0)
                     mem['_ndims'] = nd
                     if di.get('dim'):
                         mem['_dim'] = di['dim']
+                        mem['_lbound'] = di['lbound']
                     if is_def or di.get('is_deferred'):
                         mem['_is_deferred'] = True
-                if is_ptr:
+                if is_ptr or is_alloc and '_ndims' not in mem:
                     mem['_is_pointer'] = True
                 if is_alloc:
                     mem['_is_deferred'] = True
@@ -3609,6 +3063,25 @@ class DL_DL(CDLL):
                 entry[mn] = mem
                 cur = nxt if nxt != 1 else 0
             dbuff[tname] = entry
+        _blk_offsets = {}
+        def _findBlockOffsets(blk):
+            if blk['id'] not in _blk_offsets:
+                offs, off, cur = {}, 0, int(blk['parts'][26])
+                head = cur
+                while cur in s_recs and cur not in offs:
+                    di = _resolve(s_recs[cur]['dtype'])
+                    if not di or (di['ndims'] and not di['dim']):
+                        break
+                    if s_recs[cur]['flags'] & NV_EQUIV_FLAG:
+                        offs[cur] = offs[head] + s_recs[cur]['offset'] - s_recs[head]['offset']
+                    else:
+                        al = max(di.get('align', 1), 1 << int(s_recs[cur]['parts'][5]))
+                        offs[cur] = off = ceil(off/al)*al
+                        off += di['size']*(prod(di['dim'] or (1,)) or 1)
+                        head = cur
+                    cur = s_recs[cur]['next']
+                _blk_offsets[blk['id']] = offs
+            return _blk_offsets[blk['id']]
         def _nv_block_info(s_rec):
             parts = s_rec.get('parts', [])
             if len(parts) <= 30:
@@ -3622,17 +3095,17 @@ class DL_DL(CDLL):
                         if bid:
                             b = s_recs.get(bid)
                             if b and b['cls'] == 11:
-                                return b['name'].replace('$','_')+'_', cs.get('offset',0)
+                                return _nv_block_info(cs)
                 return None, 0
             blk = s_recs.get(block_id)
-            if not blk or blk['cls'] != 11:
+            if not blk or blk['cls'] != 11 or s_rec['id'] not in _findBlockOffsets(blk):
                 return None, 0
             blk_name = blk['name'].replace('$', '_') + '_'
-            sub_off = s_rec.get('offset', 0)
+            sub_off = _findBlockOffsets(blk)[s_rec['id']]
             return blk_name, sub_off
         _inst_dt = {}
         for sid, s in s_recs.items():
-            if s['cls'] in (6, 7) and s['scope'] == mod_id:
+            if s['cls'] in (6, 7) and s['scope'] == mod_id and not s['flags'] & 0x10:
                 vn = s['name'].lower()
                 if _is_internal(vn):
                     continue
@@ -3644,12 +3117,19 @@ class DL_DL(CDLL):
                     e['_type']       = di['derived']
                     _inst_dt[vn]     = di['derived']
                     e['_size_chunk'] = di['size']
+                    if di['module'] != basename:
+                        e['_type_module'] = di['module']
                 elif di['is_char']:
                     e['_type']    = c_char_p
                     e['_is_char'] = True
                     e['_length']  = di['char_len']
+                    if not di['char_len']:
+                        e['_is_deferred_char'] = True
                 else:
                     e['_type'] = di['ctype']
+                e['_nbytes'] = di['size']
+                if di.get('is_proc'):
+                    e['_is_proc'] = True
                 fl = s.get('flags', 0)
                 at = s.get('attr', 0)
                 if (at & NV_ATTR_POINTER) == NV_ATTR_POINTER or (fl & NV_POINTER_FLAG):
@@ -3663,14 +3143,18 @@ class DL_DL(CDLL):
                     e['_ndims'] = di['ndims']
                     if di.get('dim'):
                         e['_dim'] = di['dim']
+                        e['_lbound'] = di['lbound']
                     if di.get('is_deferred') or (fl & NV_DEFERRED_FLAG):
                         e['_is_deferred'] = True
+                        e['_desc_spec'] = dict(_NV_DESC_SPEC, esize_pos=5) if e.get('_is_allocatable') else _NV_DESC_SPEC
                 blk_sym, blk_off = _nv_block_info(s)
+                if at & NV_ATTR_BINDC:
+                    blk_sym, blk_off = _readConstant(int(s['parts'][44])) or vn, 0
                 if blk_sym:
                     e['_block_symbol'] = blk_sym
                     e['_block_offset'] = blk_off
                 dbuff[vn] = e
-            elif s['cls'] == 16 and s['scope'] == mod_id:
+            elif s['cls'] == 16 and s['scope'] == mod_id and not s['flags'] & 0x10:
                 vn = s['name'].lower()
                 if _is_internal(vn):
                     continue
@@ -3684,11 +3168,40 @@ class DL_DL(CDLL):
                     e['_length'] = di['char_len']
                 else:
                     e['_type'] = di['ctype']
+                if di['is_derived']:
+                    _inst_dt[vn] = di['derived']
+                    if di['module'] != basename:
+                        e['_type_module'] = di['module']
+                e['_nbytes'] = di['size']
                 if di['ndims']:
                     e['_ndims'] = di['ndims']
                     if di.get('dim'):
                         e['_dim'] = di['dim']
+                        e['_lbound'] = di['lbound']
+                try:
+                    vals = _readAstList(int(s['parts'][39])) if di['ndims'] else [ _readAstConstant(int(s['parts'][27])) ]
+                    vals = vals*prod(e.get('_dim', ())) if len(vals) == 1 else vals
+                    if not di['is_derived'] and None not in vals and len(vals) == prod(e.get('_dim', (-1,) if di['ndims'] else ())):
+                        e['_value'] = array(vals, dtype=bool if di['ctype'] == c_bool else getTypestr(e)).reshape(e['_dim'][::-1]) if di['ndims'] else vals[0]
+                except (IndexError, TypeError, ValueError, struct.error):
+                    pass
+                if '_value' not in e and s_recs.get(int(s['parts'][26]), {}).get('name') == vn + '$ac':
+                    blk_sym, blk_off = _nv_block_info(s_recs[int(s['parts'][26])])
+                    if blk_sym:
+                        e['_block_symbol'] = blk_sym
+                        e['_block_offset'] = blk_off
                 dbuff[vn] = e
+            elif s['cls'] == 23 and s['scope'] == mod_id and s['next'] in r_recs and not s['flags'] & 0x10:
+                vn, mod, remote = s['name'].lower(), r_recs[s['next']][4].lower(), r_recs[s['next']][5].lower()
+                for d in [ path.dirname(modpath) ] + getattr(self, '_moddir', []):
+                    if mod not in vars(self.modules) and path.isfile(path.join(d, mod+'.mod')):
+                        self.parseModule(path.join(d, mod+'.mod'))
+                ve = vars(self.modules).get(mod, {}).get(remote)
+                if isinstance(ve, dict) and (ve.get('_is_var') or ve.get('_is_const')):
+                    dbuff[vn] = dict(ve, _module=ve.get('_module', mod))
+                    if remote in self._instances_derived_types.get(mod, {}):
+                        _inst_dt[vn] = self._instances_derived_types[mod][remote]
+                        dbuff[vn]['_type_module'] = ve.get('_type_module', mod)
         for k, v in dbuff.items():
             if not isinstance(v, dict):
                 continue
@@ -3702,12 +3215,11 @@ class DL_DL(CDLL):
         dt = {k: v for k, v in dbuff.items() if isinstance(v, dict) and v.get('_is_derived')}
         self._derived_types.update({basename: dt})
         if debug:
-            _printSummary = lambda _d: None
             print(f'\n {"*"*72}')
             print(f' Module \'{basename}\' parsed from nvfortran {version}')
             print(f' {"*"*72}')
             print(f' File: {path.abspath(modpath)}')
-            for k, v in _d.items():
+            for k, v in dbuff.items():
                 if isinstance(v, dict):
                     print(f'\n Entry "{k}":')
                     for kk, vv in v.items():
@@ -3749,43 +3261,29 @@ class DL_DL(CDLL):
          return list(self._derived_types.keys())
     @staticmethod
     def hexadecimal2number(sbuff, tp, return_ctype=False):
-        ctypes2ptypes = { c_int   : int32,
-                          c_long  : int64,
-                          c_float : float32,
-                          c_double: float64,
-                          c_bool  : lambda x:bool(int(x)),
-                        }
-        try:
-            mbuff, ebuff = sbuff.split('@')
-        except:
-            return ctypes2ptypes[tp](sbuff)
-        sign = ctypes2ptypes[tp](1.0)
-        if mbuff.strip().startswith('-'):
-            sign = ctypes2ptypes[tp](-1.0)
-        ebuff = int(ebuff)
-        point = mbuff.index('.')
-        mbuff = mbuff[point+1:]
-        mbuff = mbuff.ljust(ebuff, '0')
-        hexadecimal = mbuff[:ebuff]+'.'+mbuff[ebuff:]
-        try:
-            result = ctypes2ptypes[tp](int(hexadecimal.split('.')[0], 16))
-        except ValueError:
-            result = ctypes2ptypes[tp](0.0)
-        mantissa = hexadecimal.split('.')[1]
-        for i, d in enumerate(mantissa):
-            diviser = ctypes2ptypes[tp](16.0)**ctypes2ptypes[tp](i+1)
-            result += ctypes2ptypes[tp](int(d,16))/diviser
-        result *= sign
-        return result
+        lbuff = []
+        for hexadecimal in sbuff.split():
+            mbuff, _, ebuff = hexadecimal.partition('@')
+            if not ebuff:
+                lbuff += [ int(hexadecimal) ]
+            elif ebuff.endswith('@'):
+                lbuff += [ float(hexadecimal.replace('@', '')) ]
+            else:
+                lbuff += [ float.fromhex(mbuff.replace('0.', '0x0.', 1)+f'p{4*int(ebuff)}') ]
         if return_ctype:
-            return tp(result)
+            return tp(*lbuff)
         else:
-            return tp(result).value
+            return tp(*lbuff).value
 setters = {
-            c_float : DL_DL.setFloat,
-            c_double: DL_DL.setDouble,
-            c_int   : DL_DL.setInt,
-            c_long  : DL_DL.setLong,
-            c_bool  : DL_DL.setBool,
-            str     : DL_DL.setChar,
+            c_float   : DL_DL.setFloat,
+            c_double  : DL_DL.setDouble,
+            c_byte    : DL_DL.setInt,
+            c_short   : DL_DL.setInt,
+            c_int     : DL_DL.setInt,
+            c_long    : DL_DL.setInt,
+            c_bool    : DL_DL.setBool,
+            c_complex4: DL_DL.setComplex,
+            c_complex8: DL_DL.setComplex,
+            str       : DL_DL.setChar,
+            ndarray   : DL_DL.setArray,
           }
