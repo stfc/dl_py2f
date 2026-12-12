@@ -731,22 +731,8 @@ $<span class="w"> </span>python3<span class="w"> </span>user_script.py
 <ul>
 <li>Keep the object that <code>py2f()</code> returns (the <code>ctypes.Structure</code>, or the result of <code>byref=True</code>) in a variable for as long as Fortran may call the callback, as this object holds the C function and the Python function. When it is freed, the next call from Fortran crashes or runs another Python function that ctypes has placed at the same address.</li>
 <li>Fortran and Python write to stdout through separate buffers, and their output appears out of order without flushes. Flush unit 6 in Fortran before calling Python (<code>flush(6)</code>, as above), print with <code>flush=True</code> in Python, and flush stdout before returning a failure or calling <code>os._exit</code>, which discards the buffer.</li>
-<li>An exception raised inside the callback, <code>AssertionError</code> and <code>SystemExit</code> included, never reaches the Python code that called Fortran: ctypes prints the traceback to stderr after a message that begins with "Exception ignored", Fortran receives an undefined return value and carries on, and the process can exit with status 0.</li>
+<li>An exception raised inside the callback, <code>AssertionError</code> and <code>SystemExit</code> included, never reaches the Python code that called Fortran. <code>py2f()</code> catches it, prints one line that begins with <code>&gt;&gt;&gt; DL_PY2F ERROR:</code> and names the callback and the exception, prints the traceback as well with <code>debug &gt; 0</code>, and returns -1 to Fortran, or NaN for a callback that returns <code>float</code>. Check the returned value on the Fortran side, as <a href="#fortran-side">above</a>. Without this check, Fortran carries on and the process can exit with status 0.</li>
 </ul>
-<p>Run the body of the callback inside <code>try</code>/<code>except</code>, print the traceback, flush stdout, and return a non-zero value, which the Fortran side checks as <a href="#fortran-side">above</a>. Test this failure path, and search stderr for "Exception ignored":</p>
-<div class="highlight"><pre><span></span><code><span class="kn">import</span> <span class="nn">sys</span>
-<span class="kn">import</span> <span class="nn">traceback</span>
-
-<span class="k">def</span> <span class="nf">callback</span><span class="p">(</span><span class="o">*</span><span class="n">args</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">int</span><span class="p">:</span>
-    <span class="k">try</span><span class="p">:</span>
-        <span class="n">callback</span><span class="o">.</span><span class="n">obj</span><span class="o">.</span><span class="n">energy</span><span class="p">[:]</span> <span class="o">*=</span> <span class="mf">1.1</span>
-        <span class="k">return</span> <span class="mi">0</span>
-    <span class="k">except</span> <span class="ne">BaseException</span><span class="p">:</span>
-        <span class="n">traceback</span><span class="o">.</span><span class="n">print_exc</span><span class="p">()</span>
-        <span class="n">sys</span><span class="o">.</span><span class="n">stdout</span><span class="o">.</span><span class="n">flush</span><span class="p">()</span>
-        <span class="k">return</span> <span class="mi">1</span>
-</code></pre></div>
-
 <h3 id="14-advanced-class-features">1.4 Advanced class features</h3>
 <p><a href="#11-getting-started">Section 1.1</a> shows only <code>_kwargs</code>. For larger applications, especially those with resizable arrays, structured data, or class hierarchies, DL_PY2F provides additional class attributes that automate initialisation and manage a columnar backing store.</p>
 <h4 id="class-attributes-reference">Class attributes reference</h4>
@@ -1804,6 +1790,7 @@ Fortran: my_energy  -1.5000000000000000E+00
 <li>Use <code>enquireShape</code> and <code>enquireType</code> to confirm the dimensions and the type of an array before Fortran writes into it, as in <a href="#11-getting-started">section 1.1</a> (Python-to-Fortran path).</li>
 <li>Use <code>enquireType</code> to inspect the stored type string; note that int32 array types are not detected (Python-to-Fortran path).</li>
 <li>Set <code>debug &gt; 2</code> in <code>py2f()</code> to trace the conversion process (Python-to-Fortran path).</li>
+<li>Set <code>debug &gt; 0</code> in <code>py2f()</code> to print the traceback when a callback fails (<a href="#lifetime-and-error-handling">section 1.3</a>).</li>
 <li>Build DL_PY2F with gfortran, <code>-DCMAKE_BUILD_TYPE=Debug</code>, and <code>-DCMAKE_Fortran_FLAGS=-fcheck=all</code> when a crash without a message may come from a missing key. On an object with a non-empty <code>_kwargs</code>, such a build stops at a missing key with "Fortran runtime error: Pointer actual argument 'metaobj' is not associated" and exit status 2, where the Release build crashes without a message (Python-to-Fortran path).</li>
 <li>Use <code>dl.symbols</code> and <code>dl.searchSymbol</code> to list the symbols of a library, and <code>dl.parseModule(..., debug=True)</code> to print what DL_PY2F parsed from a module file of gfortran or nvfortran (Fortran-to-Python path).</li>
 <li>Check reads and writes against values that Fortran prints, as in <a href="#25-verifying-fortran-to-python-reads">section 2.5</a> (Fortran-to-Python path).</li>
@@ -1903,7 +1890,7 @@ See <a href="#getting-dl_py2f">Getting DL_PY2F</a> for instructions on installin
 <li><strong>Character arrays.</strong> Due to 8-byte alignment, only the first character of each element in a <code>numpy.S</code> array reaches Fortran. 2D character arrays are not supported.</li>
 <li><strong>int32 partially tested.</strong> The int32 paths remain functional but receive less testing than int64. Prefer int64 for new code.</li>
 <li><strong>Not thread‑safe.</strong> The internal data structures (e.g., the <code>dictType</code> linked list on the Fortran side, the struct cache on the Python side) have no locking. If multiple threads access the same <code>dictType</code> handle or call <code>py2f()</code> concurrently, data corruption or crashes can occur. All access to shared handles must be serialised by the application developer. This is a common limitation of Fortran data structures in general, as the language has no built-in concurrency primitives such as mutexes.</li>
-<li><strong>Callback exceptions.</strong> If a Python exception is raised inside a callback, it must be caught within the callback itself. An uncaught exception cannot propagate back through Fortran: ctypes prints it to stderr and Fortran receives an undefined return value.</li>
+<li><strong>Callback exceptions.</strong> A Python exception raised inside a callback cannot propagate back through Fortran. Fortran receives -1 or NaN instead and must check it (<a href="#lifetime-and-error-handling">section 1.3</a>).</li>
 <li><strong>Complex types.</strong> Supported on the Fortran-to-Python path. Complex arrays are not yet supported on the Python-to-Fortran path but will be added in a future version.</li>
 <li><strong>Unknown dtypes.</strong> Structured arrays are unpacked per field (see <a href="#16-data-model">section 1.6</a>). <code>float32</code> and <code>bool</code> arrays do not reach Fortran, and a dtype that <code>py2f()</code> does not convert, e.g., <code>complex128</code>, makes <code>py2f()</code> raise <code>TypeError</code>.</li>
 <li><strong>Strided views.</strong> <code>py2f()</code> passes the raw memory address without checking strides. Non‑contiguous NumPy views will produce incorrect data on the Fortran side; ensure arrays are contiguous before calling <code>py2f()</code>.</li>
