@@ -1489,12 +1489,12 @@ Attributes that live only on the Python side. When <code>_internals</code> is li
 <tr>
 <td><code>CHARACTER(len=n)</code> scalar</td>
 <td>Python <code>str</code> of <code>n</code> characters</td>
-<td>Padded with blanks, or cut, to <code>n</code> bytes</td>
+<td>Padded with blanks to <code>n</code> bytes. A value that is still longer than <code>n</code> characters after its trailing blanks are removed raises <code>RuntimeError</code> and leaves the variable unchanged</td>
 </tr>
 <tr>
 <td>Array</td>
 <td>NumPy view of the Fortran memory</td>
-<td>A <code>list</code>, <code>tuple</code>, or NumPy array of the same shape is copied in, and a scalar is copied to every element. Another shape, or an integer outside the range of the kind, raises <code>RuntimeError</code>. Logical arrays take Python <code>bool</code> values as logical scalars do. For an <code>S</code> array, <code>str</code> and <code>bytes</code> values are padded with blanks, and a NumPy array of the same dtype is copied unchanged</td>
+<td>A <code>list</code>, <code>tuple</code>, or NumPy array of the same shape is copied in, and a scalar is copied to every element. Another shape, or an integer outside the range of the kind, raises <code>RuntimeError</code>. Logical arrays take Python <code>bool</code> values as logical scalars do. For an <code>S</code> array, <code>str</code> and <code>bytes</code> values are padded with blanks, a value that is still longer than an element after its trailing blanks are removed raises <code>RuntimeError</code> and leaves the array unchanged, and a NumPy array of the same dtype is copied unchanged</td>
 </tr>
 <tr>
 <td>Pointer to a target that is not contiguous</td>
@@ -1824,7 +1824,7 @@ Fortran: my_energy  -1.5000000000000000E+00
 </tr>
 </tbody>
 </table>
-<p>The Fortran-to-Python path reads the <code>.mod</code> files of gfortran, ifx, Flang, and nvfortran in the versions that <a href="#fortran-to-python-tests">Fortran-to-Python tests</a> lists. It was not tested with ifort.</p>
+<p>The Fortran-to-Python path reads the <code>.mod</code> files of gfortran, ifx, Flang, and nvfortran in the versions that <a href="#fortran-to-python-tests">Fortran-to-Python tests</a> lists. It was not tested with ifort. No test used GPU offload: the tests with nvfortran ran on the CPU.</p>
 <p><strong>Toolchain and dependency requirements</strong></p>
 <table>
 <thead>
@@ -1906,7 +1906,7 @@ See <a href="#getting-dl_py2f">Getting DL_PY2F</a> for instructions on installin
 <li>names that are part of other names, e.g., <code>x</code> and <code>max_x</code>, and modules whose default access is <code>private</code></li>
 </ul>
 <p>The same tests passed with NumPy 1.26.4 to 2.5.5 and Python 3.9.25, 3.11.15, 3.12.13, and 3.14.4, on a gfortran 15.2.0 build and on the gfortran, Flang, and ifx builds above at <code>-O2</code>. Python 3.13 was not tested. The <a href="https://github.com/stfc/dl_py2f-example">example</a> passed its Fortran-to-Python checks with all four compilers.</p>
-<p>Version 1.4.2 reads wrong values without an error, or crashes, for many of these entities with all four compilers, and fails to read derived types with Python 3.14. Check the reads of an application with each new compiler release, as <a href="#25-verifying-fortran-to-python-reads">section 2.5</a> describes.</p>
+<p>Version 1.4.2 reads wrong values and writes into neighbouring variables without an error, or crashes, for many of these entities with all four compilers, and fails to read derived types with Python 3.14. Check the reads of an application with each new compiler release, as <a href="#25-verifying-fortran-to-python-reads">section 2.5</a> describes.</p>
 <h4 id="toolchain-notes">Toolchain notes</h4>
 <ul>
 <li><strong>Existing code.</strong> DL_PY2F works with the compilers above, while an application can use only those that also build its existing Fortran code and the dependencies bundled with it. For example, nvfortran 26.1 and 26.11 stopped with an internal compiler error on one source file of a code tested with DL_PY2F, and nvfortran 26.1 rejected one of these dependencies. Turn off optional dependencies where possible, and list the compilers that still fail as unsupported.</li>
@@ -2194,6 +2194,8 @@ See <a href="#getting-dl_py2f">Getting DL_PY2F</a> for instructions on installin
 <li>Check every module variable that the application reads or writes, and repeat the check for each compiler and each set of compiler options (see <a href="#25-verifying-fortran-to-python-reads">section 2.5</a>).</li>
 <li>Spell the members of a <code>DL_DT</code> in lower case.</li>
 <li>With <code>module</code>, <code>getValue</code> ignores <code>ctype</code> and <code>shape</code> for a name in the module file. Without <code>module</code>, it takes <code>shape</code> in Fortran order (see <a href="#24-api-reference">section 2.4</a>).</li>
+<li>Check with <code>nm -D</code> that only one of the loaded libraries defines each module variable that Python reads. With a second definition, a library can use its own copy, and Python can read a copy that the Fortran code does not use. A second definition comes from a module compiled into two libraries, and with ifx it has also appeared as a weak (<code>V</code>) definition in a library that only uses the module.</li>
+<li>A linker version script that exports only the entry points of a library hides its module variables from <code>DL_DL</code>, which then raises an exception for each of them.</li>
 </ul>
 <p><strong>General</strong></p>
 <ul>
@@ -2314,7 +2316,7 @@ See <a href="#getting-dl_py2f">Getting DL_PY2F</a> for instructions on installin
 </tr>
 </tbody>
 </table>
-<p>Python loads <code>libmy_app.so</code> only. The dynamic linker then loads <code>libmy_code.so</code> and binds its undefined <code>my_hook</code> to the definition in <code>libmy_app.so</code>, which comes first in the search order.</p>
+<p>Python loads <code>libmy_app.so</code> only. The dynamic linker then loads <code>libmy_code.so</code> and binds its undefined <code>my_hook</code> to the definition in <code>libmy_app.so</code>, which comes first in the search order. The directory <code>example/hook</code> of <a href="https://github.com/stfc/dl_py2f-example">dl_py2f-example</a> builds these three libraries, and its tests check the binding as described below.</p>
 <h4 id="rules-for-a-correct-binding">Rules for a correct binding</h4>
 <p>A wrong binding gives no error: the placeholder runs, and the program carries on. Each of the following made the placeholder run in tests with gfortran, ifx, Flang, and nvfortran, unless compilers are named:</p>
 <ul>
@@ -2358,7 +2360,7 @@ See <a href="#getting-dl_py2f">Getting DL_PY2F</a> for instructions on installin
 <li>The existing code does not call the hook exactly once per step: on some paths it never calls the hook, on some it calls the hook more than once per step, and on some it overwrites the result of the hook afterwards. A callback that stores data by step number must handle repeated and skipped steps, and the documentation of an interface must list the tasks that call its hook.</li>
 </ul>
 <h4 id="data-passed-through-the-hook">Data passed through the hook</h4>
-<p>The existing code may hold per-atom arrays in an order different from that of its input, e.g., grouped by element. Give Python the input order through explicit pack and unpack routines, and include in the tests an input for every way in which the two orders differ, e.g., an input with two element groups. When a routine writes a packed array only into the first group, it overruns that group once a second group exists, and a test input with one group cannot show this.</p>
+<p>The existing code may hold per-atom arrays in an order different from that of its input, e.g., grouped by element. Give Python the input order through explicit pack and unpack routines, and include in the tests an input for every way in which the two orders differ, e.g., an input with two element groups. When a routine writes a packed array only into the first group, it overruns that group once a second group exists, and a test input with one group cannot show this. In the tests, compare the values that Python receives with those that the existing code prints in the same run, not with a second run or a reference result, as runs differ in the last digits.</p>
 <h4 id="changes-to-the-existing-code">Changes to the existing code</h4>
 <ul>
 <li>Keep the changes to the existing code as one patch per upstream release, not as copies of whole files, and pin that release, as an unpinned clone can check out a newer default branch for which no patch exists. Let the build apply the patch so that a second build changes nothing: skip the patch when it is already applied, reverse an older version of it when the patch file has changed, and stop with an error when no patch exists for the release that the build uses.</li>

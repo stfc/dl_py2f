@@ -1028,8 +1028,8 @@ The table below lists what a read returns and what a write does. A read is an at
 |------------------------------------------------|-------------------------------------------------------|-----------------------------------------------------------------------------------------------------------------------------------------|
 | Numeric scalar                                 | Python `int`, `float`, or `complex`                   | Stored with the width of the kind. For an integer kind, a value outside its range or not an integer raises `RuntimeError`               |
 | `LOGICAL` scalar                               | Python `bool`                                         | A Python `bool` is stored as 0 or the `.true.` value of the compiler over the whole width of the kind                                   |
-| `CHARACTER(len=n)` scalar                      | Python `str` of `n` characters                        | Padded with blanks, or cut, to `n` bytes                                                                                                |
-| Array                                          | NumPy view of the Fortran memory                      | A `list`, `tuple`, or NumPy array of the same shape is copied in, and a scalar is copied to every element. Another shape, or an integer outside the range of the kind, raises `RuntimeError`. Logical arrays take Python `bool` values as logical scalars do. For an `S` array, `str` and `bytes` values are padded with blanks, and a NumPy array of the same dtype is copied unchanged |
+| `CHARACTER(len=n)` scalar                      | Python `str` of `n` characters                        | Padded with blanks to `n` bytes. A value that is still longer than `n` characters after its trailing blanks are removed raises `RuntimeError` and leaves the variable unchanged|
+| Array                                          | NumPy view of the Fortran memory                      | A `list`, `tuple`, or NumPy array of the same shape is copied in, and a scalar is copied to every element. Another shape, or an integer outside the range of the kind, raises `RuntimeError`. Logical arrays take Python `bool` values as logical scalars do. For an `S` array, `str` and `bytes` values are padded with blanks, a value that is still longer than an element after its trailing blanks are removed raises `RuntimeError` and leaves the array unchanged, and a NumPy array of the same dtype is copied unchanged |
 | Pointer to a target that is not contiguous     | Read-only NumPy view                                  | Raises `ValueError`                                                                                                                     |
 | Unallocated variable or disassociated pointer  | `None`                                                | Raises `RuntimeError`                                                                                                                   |
 | Parameter                                      | Python value, or read-only NumPy array                | Raises `RuntimeError`; a write into the read-only array raises `ValueError`                                                             |
@@ -1275,7 +1275,7 @@ In the first child, Python reads the values that Fortran prints. In the second, 
 | Python-to-Fortran      | Yes      | Yes         | Yes    | Yes       |
 | Fortran-to-Python      | Yes      | ifx         | Yes    | Yes       |
 
-The Fortran-to-Python path reads the `.mod` files of gfortran, ifx, Flang, and nvfortran in the versions that [Fortran-to-Python tests](#fortran-to-python-tests) lists. It was not tested with ifort.
+The Fortran-to-Python path reads the `.mod` files of gfortran, ifx, Flang, and nvfortran in the versions that [Fortran-to-Python tests](#fortran-to-python-tests) lists. It was not tested with ifort. No test used GPU offload: the tests with nvfortran ran on the CPU.
 
 **Toolchain and dependency requirements**
 
@@ -1323,7 +1323,7 @@ The Fortran-to-Python path of this version was tested on x86-64 Linux with gfort
 
 The same tests passed with NumPy 1.26.4 to 2.5.5 and Python 3.9.25, 3.11.15, 3.12.13, and 3.14.4, on a gfortran 15.2.0 build and on the gfortran, Flang, and ifx builds above at `-O2`. Python 3.13 was not tested. The [example](https://github.com/stfc/dl_py2f-example) passed its Fortran-to-Python checks with all four compilers.
 
-Version 1.4.2 reads wrong values without an error, or crashes, for many of these entities with all four compilers, and fails to read derived types with Python 3.14. Check the reads of an application with each new compiler release, as [section 2.5](#25-verifying-fortran-to-python-reads) describes.
+Version 1.4.2 reads wrong values and writes into neighbouring variables without an error, or crashes, for many of these entities with all four compilers, and fails to read derived types with Python 3.14. Check the reads of an application with each new compiler release, as [section 2.5](#25-verifying-fortran-to-python-reads) describes.
 
 #### Toolchain notes
 
@@ -1628,6 +1628,8 @@ tags = tags + 100
 - Check every module variable that the application reads or writes, and repeat the check for each compiler and each set of compiler options (see [section 2.5](#25-verifying-fortran-to-python-reads)).
 - Spell the members of a `DL_DT` in lower case.
 - With `module`, `getValue` ignores `ctype` and `shape` for a name in the module file. Without `module`, it takes `shape` in Fortran order (see [section 2.4](#24-api-reference)).
+- Check with `nm -D` that only one of the loaded libraries defines each module variable that Python reads. With a second definition, a library can use its own copy, and Python can read a copy that the Fortran code does not use. A second definition comes from a module compiled into two libraries, and with ifx it has also appeared as a weak (`V`) definition in a library that only uses the module.
+- A linker version script that exports only the entry points of a library hides its module variables from `DL_DL`, which then raises an exception for each of them.
 
 **General**
 
@@ -1738,7 +1740,7 @@ When the existing code is available only as a shared library ([Option C](#method
 | `libmy_code_placeholder.so`  | A placeholder `my_hook` that only prints a message, which lets the existing code and its program build and run without Python  |                              |
 | `libmy_app.so`               | The `bind(c)` entry points of the interface layer and the real `my_hook`                                                       | `libmy_code.so`              |
 
-Python loads `libmy_app.so` only. The dynamic linker then loads `libmy_code.so` and binds its undefined `my_hook` to the definition in `libmy_app.so`, which comes first in the search order.
+Python loads `libmy_app.so` only. The dynamic linker then loads `libmy_code.so` and binds its undefined `my_hook` to the definition in `libmy_app.so`, which comes first in the search order. The directory `example/hook` of [dl_py2f-example](https://github.com/stfc/dl_py2f-example) builds these three libraries, and its tests check the binding as described below.
 
 #### Rules for a correct binding
 
@@ -1790,7 +1792,7 @@ A function defined in one place and called with `call` elsewhere worked in tests
 
 #### Data passed through the hook
 
-The existing code may hold per-atom arrays in an order different from that of its input, e.g., grouped by element. Give Python the input order through explicit pack and unpack routines, and include in the tests an input for every way in which the two orders differ, e.g., an input with two element groups. When a routine writes a packed array only into the first group, it overruns that group once a second group exists, and a test input with one group cannot show this.
+The existing code may hold per-atom arrays in an order different from that of its input, e.g., grouped by element. Give Python the input order through explicit pack and unpack routines, and include in the tests an input for every way in which the two orders differ, e.g., an input with two element groups. When a routine writes a packed array only into the first group, it overruns that group once a second group exists, and a test input with one group cannot show this. In the tests, compare the values that Python receives with those that the existing code prints in the same run, not with a second run or a reference result, as runs differ in the last digits.
 
 #### Changes to the existing code
 
