@@ -1,4 +1,4 @@
-# DL_PY2F — Reference Manual (v1.4.3)
+# DL_PY2F — Reference Manual (v1.4.4)
 
 *11 December 2026*
 
@@ -165,7 +165,7 @@ target_link_libraries(my_app PRIVATE dl_py2f)
 
 **Option C** (when the existing Fortran code is only available as a shared library): if the existing codebase provides a `.so` rather than static archives, circular dependencies can arise when the interface layer and the existing library depend on each other's symbols (e.g., the interface calls into the existing `.so`, which in turn calls back into the interface's callback routines). One workaround is to compile the interface layer as a static library, embed it into a thin wrapper `.so` via `--whole-archive`, and link that wrapper against the existing `.so`. However, symbol overriding between the two shared libraries is not guaranteed by the linker. The preferred solutions are either to obtain static archives from the existing codebase, or to build everything as a single project. [Section 3.6](#36-calling-python-from-inside-an-existing-fortran-library) describes a layout of three libraries for this case, the conditions under which the override works, and how to check it on every build.
 
-For complex projects, it is recommended to use a linker version script (e.g., `export.map`) to control which symbols are exported from the `.so` and prevent name clashes between libraries. When a version script on the interface layer exports only its entry points, it also hides a routine that the existing `.so` calls back into, and in the layout of [section 3.6](#36-calling-python-from-inside-an-existing-fortran-library) the existing `.so` then runs the placeholder of that routine without an error.
+For complex projects, it is recommended to use a linker version script (e.g., `export.map`) to control which symbols are exported from the `.so` and prevent name clashes between libraries. When a version script on the interface layer exports only its entry points, it also hides a routine that the existing `.so` calls back into, and in the layout of [section 3.6](#36-calling-python-from-inside-an-existing-fortran-library) the existing `.so` then runs the dummy subroutine instead without an error.
 
 #### Method 2: PyPI (recommended)
 
@@ -838,7 +838,7 @@ shp = PyObj%enquireShape('coords')
 
 ### 1.6 Data model
 
-`py2f()` converts each entry in `_kwargs` according to its Python type. The two tables below list all supported types, grouped into Python types and NumPy arrays. The safe choices in 1.4.3 are contiguous NumPy `float64` and `int64` arrays of rank 1 or 2, and Python scalars read with the getter that the table gives for their type: a scalar getter applied to another type, e.g., `getDouble` on a Python `int`, returns an undefined value without a message.
+`py2f()` converts each entry in `_kwargs` according to its Python type. The two tables below list all supported types, grouped into Python types and NumPy arrays. The safe choices in 1.4.4 are contiguous NumPy `float64` and `int64` arrays of rank 1 or 2, and Python scalars read with the getter that the table gives for their type: a scalar getter applied to another type, e.g., `getDouble` on a Python `int`, returns an undefined value without a message.
 
 #### Python types
 
@@ -1736,24 +1736,24 @@ When the existing code is available only as a shared library ([Option C](#method
 
 | Library                      | Contents                                                                                                                       | Links                        |
 |------------------------------|--------------------------------------------------------------------------------------------------------------------------------|------------------------------|
-| `libmy_code.so`              | The existing code, with calls to `my_hook` added                                                                               | `libmy_code_placeholder.so`  |
-| `libmy_code_placeholder.so`  | A placeholder `my_hook` that only prints a message, which lets the existing code and its program build and run without Python  |                              |
+| `libmy_code.so`              | The existing code, with calls to `my_hook` added                                                                               | `libmy_code_dummy.so`        |
+| `libmy_code_dummy.so`        | A dummy `my_hook` that only prints a message, which lets the existing code and its program build and run without Python        |                              |
 | `libmy_app.so`               | The `bind(c)` entry points of the interface layer and the real `my_hook`                                                       | `libmy_code.so`              |
 
 Python loads `libmy_app.so` only. The dynamic linker then loads `libmy_code.so` and binds its undefined `my_hook` to the definition in `libmy_app.so`, which comes first in the search order. The directory `example/hook` of [dl_py2f-example](https://github.com/stfc/dl_py2f-example) builds these three libraries, and its tests check the binding as described below.
 
 #### Rules for a correct binding
 
-A wrong binding gives no error: the placeholder runs, and the program carries on. Each of the following made the placeholder run in tests with gfortran, ifx, Flang, and nvfortran, unless compilers are named:
+A wrong binding gives no error: the dummy subroutine runs, and the program carries on. Each of the following made the dummy subroutine run in tests with gfortran, ifx, Flang, and nvfortran, unless compilers are named:
 
 - `my_hook` moved into a Fortran module, which gives it another symbol name
 - a linker version script on `libmy_app.so` that exports only the entry points
 - `libmy_code.so` opened from Python before `libmy_app.so`, in any mode, or another library that defines `my_hook` opened first with `RTLD_GLOBAL`
-- the placeholder moved into `libmy_code.so`, linked with `-Wl,-Bsymbolic-functions`
-- the placeholder in the same source file as its caller, which ifx, Flang, and nvfortran inline at `-O2` and above
-- link-time optimisation with the placeholder inside `libmy_code.so` (ifx and Flang)
+- the dummy subroutine moved into `libmy_code.so`, linked with `-Wl,-Bsymbolic-functions`
+- the dummy subroutine in the same source file as its caller, which ifx, Flang, and nvfortran inline at `-O2` and above
+- link-time optimisation with the dummy subroutine inside `libmy_code.so` (ifx and Flang)
 
-Keep `my_hook` an external procedure outside any module, keep the placeholder in a separate library, and keep the message that the placeholder prints, as this message is the only sign at run time that the wrong routine ran. Open `libmy_app.so` first, and never open `libmy_code.so` from Python before it, not even to list its symbols. Python may open `libmy_app.so` with `RTLD_LOCAL` or `RTLD_GLOBAL`. The binding is made when a library is first opened, as ctypes opens every library with `RTLD_NOW`. With the placeholder in a separate library, the real `my_hook` still ran with all four compilers when `libmy_code.so` was linked with `-Wl,-Bsymbolic`. A compiler wrapper can add `-flto=auto` to every link (see [Toolchain notes](#toolchain-notes)), and link-time optimisation was tested only with the placeholder inside `libmy_code.so`.
+Keep `my_hook` an external procedure outside any module, keep the dummy subroutine in a separate library, and keep the message that the dummy subroutine prints, as this message is the only sign at run time that the wrong routine ran. Open `libmy_app.so` first, and never open `libmy_code.so` from Python before it, not even to list its symbols. Python may open `libmy_app.so` with `RTLD_LOCAL` or `RTLD_GLOBAL`. The binding is made when a library is first opened, as ctypes opens every library with `RTLD_NOW`. With the dummy subroutine in a separate library, the real `my_hook` still ran with all four compilers when `libmy_code.so` was linked with `-Wl,-Bsymbolic`. A compiler wrapper can add `-flto=auto` to every link (see [Toolchain notes](#toolchain-notes)), and link-time optimisation was tested only with the dummy subroutine inside `libmy_code.so`.
 
 #### Checking the binding
 
@@ -1765,11 +1765,11 @@ Check the binding on every build. On x86-64, for the symbol name `my_hook_`:
 4. `$ readelf -d libmy_app.so | grep NEEDED` lists `libmy_code.so`.
 5. `$ LD_DEBUG=bindings LD_DEBUG_OUTPUT=my_ld_debug python3 user_script.py`, then `$ grep my_hook my_ld_debug.*` shows one binding from `libmy_code.so` to `libmy_app.so`.
 
-Only the fifth check catches a wrong load order. In tests, count the callbacks against the steps of the existing code, and check that the message of the placeholder never appears.
+Only the fifth check catches a wrong load order. In tests, count the callbacks against the steps of the existing code, and check that the message of the dummy subroutine never appears.
 
 #### Declarations of the hook
 
-By default no compiler compares the declarations of one external procedure across separate libraries. Declare `my_hook` identically at its definition, at the placeholder, and at every call site, as a subroutine with explicit arguments, and give each call site an explicit interface:
+By default no compiler compares the declarations of one external procedure across separate libraries. Declare `my_hook` identically at its definition, at the dummy subroutine, and at every call site, as a subroutine with explicit arguments, and give each call site an explicit interface:
 ```fortran
 interface
     subroutine my_hook(state, ierror)
@@ -1782,7 +1782,7 @@ endinterface
 call my_hook(state, ierror)
 if(ierror /= 0) call my_abort('The Python callback failed.')
 ```
-A function defined in one place and called with `call` elsewhere worked in tests only because x86-64 returns an integer result in a register, which the caller ignored. With a `character` or derived-type result, the function wrote its result into the actual arguments, and the runs crashed, or corrupted data and exited with status 0. The placeholder needs the same arguments, as gfortran rejects a call with more arguments than a visible definition has. When the existing code needs the status of the callback, pass it as an argument, as `ierror` above, and test it at every call site. Build a placeholder whose argument is a derived type of the existing code after the module that defines the type (see `OBJECT_DEPENDS` in [Method 1](#method-1-from-source-recommended)).
+A function defined in one place and called with `call` elsewhere worked in tests only because x86-64 returns an integer result in a register, which the caller ignored. With a `character` or derived-type result, the function wrote its result into the actual arguments, and the runs crashed, or corrupted data and exited with status 0. The dummy subroutine needs the same arguments, as gfortran rejects a call with more arguments than a visible definition has. When the existing code needs the status of the callback, pass it as an argument, as `ierror` above, and test it at every call site. Build a dummy subroutine whose argument is a derived type of the existing code after the module that defines the type (see `OBJECT_DEPENDS` in [Method 1](#method-1-from-source-recommended)).
 
 #### Where to call the hook
 
@@ -1797,5 +1797,5 @@ The existing code may hold per-atom arrays in an order different from that of it
 #### Changes to the existing code
 
 - Keep the changes to the existing code as one patch per upstream release, not as copies of whole files, and pin that release, as an unpinned clone can check out a newer default branch for which no patch exists. Let the build apply the patch so that a second build changes nothing: skip the patch when it is already applied, reverse an older version of it when the patch file has changed, and stop with an error when no patch exists for the release that the build uses.
-- Once the program of the existing code links the placeholder library, the install rule of the existing code must install that library too, as the installed program otherwise does not start. Run the regression suite of the existing code on the modified tree.
-- Build trees carry an absolute `RUNPATH`. The programs of a renamed or moved build tree do not start, as their libraries are still searched for under the original path, and `ldd` shows the placeholder library as "not found".
+- Once the program of the existing code links the dummy library, the install rule of the existing code must install that library too, as the installed program otherwise does not start. Run the regression suite of the existing code on the modified tree.
+- Build trees carry an absolute `RUNPATH`. The programs of a renamed or moved build tree do not start, as their libraries are still searched for under the original path, and `ldd` shows the dummy library as "not found".

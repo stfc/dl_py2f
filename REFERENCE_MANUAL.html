@@ -152,7 +152,7 @@ span.linenos.special { color: #000000; background-color: #ffffc0; padding-left: 
 .highlight .il { color: #666666 } /* Literal.Number.Integer.Long */</style>
 </head>
 <body>
-<h1 id="dl_py2f-reference-manual-v143">DL_PY2F — Reference Manual (v1.4.3)</h1>
+<h1 id="dl_py2f-reference-manual-v144">DL_PY2F — Reference Manual (v1.4.4)</h1>
 <p><em>11 December 2026</em></p>
 <div class="toc"><h2>Contents</h2>
 <div class="toc">
@@ -413,7 +413,7 @@ $<span class="w"> </span>cmake<span class="w"> </span>--build<span class="w"> </
 </code></pre></div>
 
 <p><strong>Option C</strong> (when the existing Fortran code is only available as a shared library): if the existing codebase provides a <code>.so</code> rather than static archives, circular dependencies can arise when the interface layer and the existing library depend on each other's symbols (e.g., the interface calls into the existing <code>.so</code>, which in turn calls back into the interface's callback routines). One workaround is to compile the interface layer as a static library, embed it into a thin wrapper <code>.so</code> via <code>--whole-archive</code>, and link that wrapper against the existing <code>.so</code>. However, symbol overriding between the two shared libraries is not guaranteed by the linker. The preferred solutions are either to obtain static archives from the existing codebase, or to build everything as a single project. <a href="#36-calling-python-from-inside-an-existing-fortran-library">Section 3.6</a> describes a layout of three libraries for this case, the conditions under which the override works, and how to check it on every build.</p>
-<p>For complex projects, it is recommended to use a linker version script (e.g., <code>export.map</code>) to control which symbols are exported from the <code>.so</code> and prevent name clashes between libraries. When a version script on the interface layer exports only its entry points, it also hides a routine that the existing <code>.so</code> calls back into, and in the layout of <a href="#36-calling-python-from-inside-an-existing-fortran-library">section 3.6</a> the existing <code>.so</code> then runs the placeholder of that routine without an error.</p>
+<p>For complex projects, it is recommended to use a linker version script (e.g., <code>export.map</code>) to control which symbols are exported from the <code>.so</code> and prevent name clashes between libraries. When a version script on the interface layer exports only its entry points, it also hides a routine that the existing <code>.so</code> calls back into, and in the layout of <a href="#36-calling-python-from-inside-an-existing-fortran-library">section 3.6</a> the existing <code>.so</code> then runs the dummy subroutine instead without an error.</p>
 <h4 id="method-2-pypi-recommended">Method 2: PyPI (recommended)</h4>
 <p>Install into a Python virtual environment. This is the simplest approach, requiring only internet access and <code>pip</code>:</p>
 <div class="highlight"><pre><span></span><code>$<span class="w"> </span>python3<span class="w"> </span>-m<span class="w"> </span>venv<span class="w"> </span>.venv<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="nb">source</span><span class="w"> </span>.venv/bin/activate
@@ -1115,7 +1115,7 @@ Attributes that live only on the Python side. When <code>_internals</code> is li
 </code></pre></div>
 
 <h3 id="16-data-model">1.6 Data model</h3>
-<p><code>py2f()</code> converts each entry in <code>_kwargs</code> according to its Python type. The two tables below list all supported types, grouped into Python types and NumPy arrays. The safe choices in 1.4.3 are contiguous NumPy <code>float64</code> and <code>int64</code> arrays of rank 1 or 2, and Python scalars read with the getter that the table gives for their type: a scalar getter applied to another type, e.g., <code>getDouble</code> on a Python <code>int</code>, returns an undefined value without a message.</p>
+<p><code>py2f()</code> converts each entry in <code>_kwargs</code> according to its Python type. The two tables below list all supported types, grouped into Python types and NumPy arrays. The safe choices in 1.4.4 are contiguous NumPy <code>float64</code> and <code>int64</code> arrays of rank 1 or 2, and Python scalars read with the getter that the table gives for their type: a scalar getter applied to another type, e.g., <code>getDouble</code> on a Python <code>int</code>, returns an undefined value without a message.</p>
 <h4 id="python-types">Python types</h4>
 <p>Python scalars and other built-in types are passed by value. They are immutable: changing the Python attribute after <code>py2f()</code> does not update the Fortran side, and Fortran cannot write back to them. To make a value writable from Fortran, use a one-element NumPy array instead (see <a href="#14-advanced-class-features">section 1.4</a>).</p>
 <table>
@@ -2302,11 +2302,11 @@ See <a href="#getting-dl_py2f">Getting DL_PY2F</a> for instructions on installin
 <tr>
 <td><code>libmy_code.so</code></td>
 <td>The existing code, with calls to <code>my_hook</code> added</td>
-<td><code>libmy_code_placeholder.so</code></td>
+<td><code>libmy_code_dummy.so</code></td>
 </tr>
 <tr>
-<td><code>libmy_code_placeholder.so</code></td>
-<td>A placeholder <code>my_hook</code> that only prints a message, which lets the existing code and its program build and run without Python</td>
+<td><code>libmy_code_dummy.so</code></td>
+<td>A dummy <code>my_hook</code> that only prints a message, which lets the existing code and its program build and run without Python</td>
 <td></td>
 </tr>
 <tr>
@@ -2318,16 +2318,16 @@ See <a href="#getting-dl_py2f">Getting DL_PY2F</a> for instructions on installin
 </table>
 <p>Python loads <code>libmy_app.so</code> only. The dynamic linker then loads <code>libmy_code.so</code> and binds its undefined <code>my_hook</code> to the definition in <code>libmy_app.so</code>, which comes first in the search order. The directory <code>example/hook</code> of <a href="https://github.com/stfc/dl_py2f-example">dl_py2f-example</a> builds these three libraries, and its tests check the binding as described below.</p>
 <h4 id="rules-for-a-correct-binding">Rules for a correct binding</h4>
-<p>A wrong binding gives no error: the placeholder runs, and the program carries on. Each of the following made the placeholder run in tests with gfortran, ifx, Flang, and nvfortran, unless compilers are named:</p>
+<p>A wrong binding gives no error: the dummy subroutine runs, and the program carries on. Each of the following made the dummy subroutine run in tests with gfortran, ifx, Flang, and nvfortran, unless compilers are named:</p>
 <ul>
 <li><code>my_hook</code> moved into a Fortran module, which gives it another symbol name</li>
 <li>a linker version script on <code>libmy_app.so</code> that exports only the entry points</li>
 <li><code>libmy_code.so</code> opened from Python before <code>libmy_app.so</code>, in any mode, or another library that defines <code>my_hook</code> opened first with <code>RTLD_GLOBAL</code></li>
-<li>the placeholder moved into <code>libmy_code.so</code>, linked with <code>-Wl,-Bsymbolic-functions</code></li>
-<li>the placeholder in the same source file as its caller, which ifx, Flang, and nvfortran inline at <code>-O2</code> and above</li>
-<li>link-time optimisation with the placeholder inside <code>libmy_code.so</code> (ifx and Flang)</li>
+<li>the dummy subroutine moved into <code>libmy_code.so</code>, linked with <code>-Wl,-Bsymbolic-functions</code></li>
+<li>the dummy subroutine in the same source file as its caller, which ifx, Flang, and nvfortran inline at <code>-O2</code> and above</li>
+<li>link-time optimisation with the dummy subroutine inside <code>libmy_code.so</code> (ifx and Flang)</li>
 </ul>
-<p>Keep <code>my_hook</code> an external procedure outside any module, keep the placeholder in a separate library, and keep the message that the placeholder prints, as this message is the only sign at run time that the wrong routine ran. Open <code>libmy_app.so</code> first, and never open <code>libmy_code.so</code> from Python before it, not even to list its symbols. Python may open <code>libmy_app.so</code> with <code>RTLD_LOCAL</code> or <code>RTLD_GLOBAL</code>. The binding is made when a library is first opened, as ctypes opens every library with <code>RTLD_NOW</code>. With the placeholder in a separate library, the real <code>my_hook</code> still ran with all four compilers when <code>libmy_code.so</code> was linked with <code>-Wl,-Bsymbolic</code>. A compiler wrapper can add <code>-flto=auto</code> to every link (see <a href="#toolchain-notes">Toolchain notes</a>), and link-time optimisation was tested only with the placeholder inside <code>libmy_code.so</code>.</p>
+<p>Keep <code>my_hook</code> an external procedure outside any module, keep the dummy subroutine in a separate library, and keep the message that the dummy subroutine prints, as this message is the only sign at run time that the wrong routine ran. Open <code>libmy_app.so</code> first, and never open <code>libmy_code.so</code> from Python before it, not even to list its symbols. Python may open <code>libmy_app.so</code> with <code>RTLD_LOCAL</code> or <code>RTLD_GLOBAL</code>. The binding is made when a library is first opened, as ctypes opens every library with <code>RTLD_NOW</code>. With the dummy subroutine in a separate library, the real <code>my_hook</code> still ran with all four compilers when <code>libmy_code.so</code> was linked with <code>-Wl,-Bsymbolic</code>. A compiler wrapper can add <code>-flto=auto</code> to every link (see <a href="#toolchain-notes">Toolchain notes</a>), and link-time optimisation was tested only with the dummy subroutine inside <code>libmy_code.so</code>.</p>
 <h4 id="checking-the-binding">Checking the binding</h4>
 <p>Check the binding on every build. On x86-64, for the symbol name <code>my_hook_</code>:</p>
 <ol>
@@ -2337,9 +2337,9 @@ See <a href="#getting-dl_py2f">Getting DL_PY2F</a> for instructions on installin
 <li><code>$ readelf -d libmy_app.so | grep NEEDED</code> lists <code>libmy_code.so</code>.</li>
 <li><code>$ LD_DEBUG=bindings LD_DEBUG_OUTPUT=my_ld_debug python3 user_script.py</code>, then <code>$ grep my_hook my_ld_debug.*</code> shows one binding from <code>libmy_code.so</code> to <code>libmy_app.so</code>.</li>
 </ol>
-<p>Only the fifth check catches a wrong load order. In tests, count the callbacks against the steps of the existing code, and check that the message of the placeholder never appears.</p>
+<p>Only the fifth check catches a wrong load order. In tests, count the callbacks against the steps of the existing code, and check that the message of the dummy subroutine never appears.</p>
 <h4 id="declarations-of-the-hook">Declarations of the hook</h4>
-<p>By default no compiler compares the declarations of one external procedure across separate libraries. Declare <code>my_hook</code> identically at its definition, at the placeholder, and at every call site, as a subroutine with explicit arguments, and give each call site an explicit interface:</p>
+<p>By default no compiler compares the declarations of one external procedure across separate libraries. Declare <code>my_hook</code> identically at its definition, at the dummy subroutine, and at every call site, as a subroutine with explicit arguments, and give each call site an explicit interface:</p>
 <div class="highlight"><pre><span></span><code><span class="k">interface</span>
 <span class="k">    subroutine </span><span class="n">my_hook</span><span class="p">(</span><span class="n">state</span><span class="p">,</span><span class="w"> </span><span class="n">ierror</span><span class="p">)</span>
 <span class="w">        </span><span class="k">use </span><span class="n">my_module</span><span class="p">,</span><span class="w"> </span><span class="k">only</span><span class="p">:</span><span class="w"> </span><span class="n">my_state</span>
@@ -2352,7 +2352,7 @@ See <a href="#getting-dl_py2f">Getting DL_PY2F</a> for instructions on installin
 <span class="k">if</span><span class="p">(</span><span class="n">ierror</span><span class="w"> </span><span class="o">/=</span><span class="w"> </span><span class="mi">0</span><span class="p">)</span><span class="w"> </span><span class="k">call </span><span class="n">my_abort</span><span class="p">(</span><span class="s1">&#39;The Python callback failed.&#39;</span><span class="p">)</span>
 </code></pre></div>
 
-<p>A function defined in one place and called with <code>call</code> elsewhere worked in tests only because x86-64 returns an integer result in a register, which the caller ignored. With a <code>character</code> or derived-type result, the function wrote its result into the actual arguments, and the runs crashed, or corrupted data and exited with status 0. The placeholder needs the same arguments, as gfortran rejects a call with more arguments than a visible definition has. When the existing code needs the status of the callback, pass it as an argument, as <code>ierror</code> above, and test it at every call site. Build a placeholder whose argument is a derived type of the existing code after the module that defines the type (see <code>OBJECT_DEPENDS</code> in <a href="#method-1-from-source-recommended">Method 1</a>).</p>
+<p>A function defined in one place and called with <code>call</code> elsewhere worked in tests only because x86-64 returns an integer result in a register, which the caller ignored. With a <code>character</code> or derived-type result, the function wrote its result into the actual arguments, and the runs crashed, or corrupted data and exited with status 0. The dummy subroutine needs the same arguments, as gfortran rejects a call with more arguments than a visible definition has. When the existing code needs the status of the callback, pass it as an argument, as <code>ierror</code> above, and test it at every call site. Build a dummy subroutine whose argument is a derived type of the existing code after the module that defines the type (see <code>OBJECT_DEPENDS</code> in <a href="#method-1-from-source-recommended">Method 1</a>).</p>
 <h4 id="where-to-call-the-hook">Where to call the hook</h4>
 <ul>
 <li>Call the hook right after the existing code has computed what Python may change, and before the code uses the result. If the call is placed earlier, Python receives none of the new data, and the code then overwrites the changes made in Python. If it is placed later, the code has already processed the result, e.g., symmetrised, constrained, and printed it, and does not process the changes made in Python. Put the call also inside any branch that skips the computation and reuses earlier results.</li>
@@ -2364,8 +2364,8 @@ See <a href="#getting-dl_py2f">Getting DL_PY2F</a> for instructions on installin
 <h4 id="changes-to-the-existing-code">Changes to the existing code</h4>
 <ul>
 <li>Keep the changes to the existing code as one patch per upstream release, not as copies of whole files, and pin that release, as an unpinned clone can check out a newer default branch for which no patch exists. Let the build apply the patch so that a second build changes nothing: skip the patch when it is already applied, reverse an older version of it when the patch file has changed, and stop with an error when no patch exists for the release that the build uses.</li>
-<li>Once the program of the existing code links the placeholder library, the install rule of the existing code must install that library too, as the installed program otherwise does not start. Run the regression suite of the existing code on the modified tree.</li>
-<li>Build trees carry an absolute <code>RUNPATH</code>. The programs of a renamed or moved build tree do not start, as their libraries are still searched for under the original path, and <code>ldd</code> shows the placeholder library as "not found".</li>
+<li>Once the program of the existing code links the dummy library, the install rule of the existing code must install that library too, as the installed program otherwise does not start. Run the regression suite of the existing code on the modified tree.</li>
+<li>Build trees carry an absolute <code>RUNPATH</code>. The programs of a renamed or moved build tree do not start, as their libraries are still searched for under the original path, and <code>ldd</code> shows the dummy library as "not found".</li>
 </ul>
 </body>
 </html>

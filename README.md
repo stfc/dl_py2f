@@ -29,7 +29,7 @@ A comprehensive [Reference Manual](REFERENCE_MANUAL.md) is available, covering i
 
 ## Project status
 
-The Python-to-Fortran interoperability of version 1.4.3 has been tested with gfortran 13.3.0, Flang 22.1.8, ifx 2026.2.1, and nvfortran 26.11. When the calling Fortran code is compiled with nvfortran 26.1 at `-O2` or `-O3`, or with 26.11 at `-O2`, a field of a NumPy structured array must be retrieved and altered in the "safe mode" (`readonly=.true.`) due to a compiler bug.
+The Python-to-Fortran interoperability of version 1.4.4 has been tested with gfortran 13.3.0, Flang 22.1.8, ifx 2026.2.1, and nvfortran 26.11. When the calling Fortran code is compiled with nvfortran 26.1 at `-O2` or `-O3`, or with 26.11 at `-O2`, a field of a NumPy structured array must be retrieved and altered in the "safe mode" (`readonly=.true.`) due to a compiler bug.
 
 :warning: **Warning:** The Fortran-to-Python interoperability is still in beta. It has been tested with the GNU compiler **gfortran** 13.3.0 and 15.2.0, the Intel compiler **ifx** 2026.2.1, the LLVM compiler **Flang** 22.1.8, and the NVIDIA HPC compiler **nvfortran** 26.11 (see [section 3.2 of the Reference Manual](REFERENCE_MANUAL.md#fortran-to-python-tests)). Version 1.4.2 reads wrong values and writes into neighbouring variables without an error, or crashes, for many declarations with all four compilers. Check the Fortran-to-Python reads of your application with each compiler (see [section 2.5](REFERENCE_MANUAL.md#25-verifying-fortran-to-python-reads)).
 
