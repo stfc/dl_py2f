@@ -1,3 +1,11 @@
+dl-py2f (1.4.4-0) noble; urgency=medium
+
+  * Treated a member with an undefined descriptor as not allocated in the
+    Fortran-to-Python route with gfortran, ifx, and Flang
+  * Renamed the placeholder of the hook to dummy in the Reference Manual
+
+ -- You Lu <you.lu@stfc.ac.uk>  Sun, 13 Dec 2026 21:36:13 +0000
+
 dl-py2f (1.4.3-0) noble; urgency=medium
 
   * Fixed wrong reads and writes of many module variables in the

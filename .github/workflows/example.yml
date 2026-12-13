@@ -1,0 +1,57 @@
+name: dl_py2f-example
+
+on:
+  push:
+    branches: [ "main" ]
+  pull_request:
+    branches: [ "main" ]
+  workflow_dispatch:
+
+jobs:
+  gnu:
+    uses: stfc/dl_py2f-example/.github/workflows/gnu.yml@main
+    with:
+      dl_py2f_ref: ${{ github.sha }}
+
+  gnu-arm:
+    uses: stfc/dl_py2f-example/.github/workflows/gnu-arm.yml@main
+    with:
+      dl_py2f_ref: ${{ github.sha }}
+
+  gnu-i8:
+    uses: stfc/dl_py2f-example/.github/workflows/gnu-i8.yml@main
+    with:
+      dl_py2f_ref: ${{ github.sha }}
+
+  intel:
+    uses: stfc/dl_py2f-example/.github/workflows/intel.yml@main
+    with:
+      dl_py2f_ref: ${{ github.sha }}
+
+  intel-i8:
+    uses: stfc/dl_py2f-example/.github/workflows/intel-i8.yml@main
+    with:
+      dl_py2f_ref: ${{ github.sha }}
+
+  llvm:
+    uses: stfc/dl_py2f-example/.github/workflows/llvm.yml@main
+    with:
+      dl_py2f_ref: ${{ github.sha }}
+
+  llvm-i8:
+    uses: stfc/dl_py2f-example/.github/workflows/llvm-i8.yml@main
+    with:
+      dl_py2f_ref: ${{ github.sha }}
+
+  nvidia:
+    uses: stfc/dl_py2f-example/.github/workflows/nvidia.yml@main
+    with:
+      dl_py2f_ref: ${{ github.sha }}
+
+  nvidia-i8:
+    uses: stfc/dl_py2f-example/.github/workflows/nvidia-i8.yml@main
+    with:
+      dl_py2f_ref: ${{ github.sha }}
+
+
+

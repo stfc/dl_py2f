@@ -554,11 +554,12 @@ class DL_DT(_SimpleCData):
                             self.__dict__[k] = None
                             continue
                         _is_allocated = True
-                        if lbuff[2] and lbuff[2] != v['_size_chunk']:
+                        if 'esize_pos' in self._desc_spec and lbuff[2] != v['_size_chunk']:
                             _is_allocated = False
                             if debug:
                                 print(f'{_clr._bR}\n >>> WARNING: = In {_clr.CLR_}{_clr._bY}{caller}{_clr.CLR_}{_clr._bR}, there may be something wrong with derived-type array {_clr._bY}{k}{_clr.CLR_}{_clr._bR}!{_clr.CLR_}')
                                 print(f'{_clr._bR}              Shape: {shape}{_clr.CLR_}')
+                            self.__dict__[k] = None
                             continue
                         if not _is_allocated:
                             shape = ()
@@ -623,11 +624,12 @@ class DL_DT(_SimpleCData):
                             self.__dict__[k] = None
                             continue
                         typestr = getTypestr(v)
-                        if lbuff[2] and lbuff[2] != dtype(typestr).itemsize:
+                        if 'esize_pos' in self._desc_spec and lbuff[2] != dtype(typestr).itemsize:
                             _is_allocated = False
                             if debug:
                                 print(f'{_clr._bR}\n >>> WARNING: In {_clr.CLR_}{_clr._bY}{caller}{_clr.CLR_}{_clr._bR}, there may be something wrong with {v["_type"].__name__} array {_clr.CLR_}{_clr._bY}{k}!{_clr.CLR_}')
                                 print(f'              Size is {_clr._bR}{lbuff[2]}{_clr.CLR_} which is supposed to be {_clr._bG}{dtype(typestr).itemsize}{_clr.CLR_}')
+                            self.__dict__[k] = None
                             continue
                         abuff = self._wrapper()
                         readonly = is_const or any(s != dtype(typestr).itemsize*prod(shape[:i]) and shape[i] > 1 for i, s in enumerate(lbuff[8::3]))
