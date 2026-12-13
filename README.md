@@ -1,6 +1,7 @@
 # DL_PY2F
 
 [![DOI](https://joss.theoj.org/papers/10.21105/joss.08992/status.svg)](https://doi.org/10.21105/joss.08992)
+[![dl_py2f-example](https://github.com/stfc/dl_py2f/actions/workflows/example.yml/badge.svg?branch=main)](https://github.com/stfc/dl_py2f/actions/workflows/example.yml)
 
 # About
 
